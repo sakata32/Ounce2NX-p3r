@@ -55,7 +55,11 @@ TEXTURE_LOD_GROUPS = [
 # SageEngine, and SageDeviceProfiles so no section contradicts another).
 # Shadows: disable 6-face GS point-light cubemaps (ECVF_ReadOnly, 0 shader risk),
 # use cooked 2-gather PCF (r.ShadowQuality=2 -> 59b1c350/6b5b1356, 4x fewer shadow
-# texels), and trim CSM to 1x768px cascade while keeping character shadows crisp.
+# texels), trim CSM to 1x768px cascade (TransitionScale=0, MinScreenRadiusForCSMDepth=0.035),
+# rein in stock 8/pi spotlight shadow density (TexelsPerPixelSpotlight=1.0), keep a
+# 32 MiB whole-scene shadow cache (avoiding multi-spot cache eviction) with 1 spot/point
+# cache update/frame, and cap distant per-object/local-light shadow reach while keeping
+# near character shadows crisp.
 SHADOW_CVARS = {
     "r.ShadowQuality": "2",
     "r.LightFunctionQuality": "0",
@@ -66,15 +70,22 @@ SHADOW_CVARS = {
     "r.Shadow.FadeResolution": "96",
     "r.Shadow.MinResolution": "48",
     "r.Shadow.RadiusThreshold": "0.035",
+    "r.MinScreenRadiusForCSMDepth": "0.035",
     "r.Shadow.DistanceScale": "0.6",
     "r.Shadow.Preshadows": "0",
     "r.Shadow.PerObject": "1",
-    "r.Shadow.TexelsPerPixel": "0.9",
-    "r.Shadow.CSM.TransitionScale": "0.5",
+    "r.Shadow.PerObjectCastDistanceRadiusScale": "4.0",
+    "r.Shadow.TexelsPerPixel": "0.8",
+    "r.Shadow.TexelsPerPixelSpotlight": "1.0",
+    "r.Shadow.TexelsPerPixelRectlight": "0.8",
+    "r.Shadow.CSM.TransitionScale": "0",
+    "r.Shadow.MaxSoftKernelSize": "16",
     "r.Shadow.CachedShadowsCastFromMovablePrimitives": "0",
-    "r.Shadow.WholeSceneShadowCacheMb": "16",
+    "r.Shadow.WholeSceneShadowCacheMb": "32",
     "r.Shadow.CachePreshadow": "0",
     "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "1",
+    "r.Shadow.MaxNumSpotShadowCacheUpdatesPerFrame": "1",
+    "r.LightMaxDrawDistanceScale": "0.75",
     "r.AllowLandscapeShadows": "0",
     "r.DistanceFieldShadowing": "0",
     "r.DistanceFieldAO": "0",
@@ -85,8 +96,9 @@ SHADOW_CVARS = {
 # Post-process: disable full-res HZB SSAO (Atlus Switch 2 Perf default), 2x8-step
 # Contact Shadows raymarch, and chromatic aberration (SceneColorFringeQuality=0 =
 # sharper image + free GPU); switch AutoExposure from 64-bin Histogram CS to cooked
-# Basic AutoExposure CS (MethodOverride=2), trim Bloom & LightShaft passes, and keep
-# half-strength halo-clamped Tonemapper sharpening (0 extra render passes).
+# Basic AutoExposure CS (MethodOverride=2), use lightweight BloomQuality=1 +
+# FastBlurThreshold=0, trim LightShaft passes, and keep half-strength halo-clamped
+# Tonemapper sharpening (0 extra render passes).
 POSTPROCESS_CVARS = {
     "r.MotionBlurQuality": "0",
     "r.AmbientOcclusionLevels": "0",
@@ -102,7 +114,8 @@ POSTPROCESS_CVARS = {
     "r.Tonemapper.Quality": "5",
     "r.Tonemapper.GrainQuantization": "1",
     "r.Tonemapper.Sharpen": "0.5",
-    "r.BloomQuality": "3",
+    "r.BloomQuality": "1",
+    "r.FastBlurThreshold": "0",
     "r.Filter.SizeScale": "0.8",
     "r.LightShaftQuality": "1",
     "r.LightShaftBlurPasses": "2",
@@ -112,19 +125,17 @@ POSTPROCESS_CVARS = {
 
 # Fixed 550 MiB streaming pool leaves ~250-300 MiB for active streamed mips on top
 # of ~250-300 MiB non-streaming UI/portraits, keeping UI crisp while evicting old areas.
-# r.MipMapLODBias=-0.5 keeps 3D textures sampling full-720p mips down to 75% DynamicRes
-# at 0.0 ms GPU cost while leaving 1-mip TMGS_NoMipmaps UI/Pixels2D untouched.
+# MipMapLODBias=0 + MaxAnisotropy=4 / VT.MaxAnisotropy=4 relieves Maxwell's 256 KB L2
+# and TMU pressure while r.Tonemapper.Sharpen=0.5 preserves 720p crispness.
 # FramesForFullUpdate=5 restores UE4 default (5x fewer scans vs 1); AmortizeCPUToGPUCopy=1
 # + MaxNumTexturesToStreamPerFrame=12 smooths area-load texture-upload bursts.
-# r.MaxAnisotropy=8 lets Ounce2NX.nro's gpu_max_anisotropy option select 8x, 4x (default),
-# or 2x cleanly (gpu_max_anisotropy clamps downward).
 TEXTURE_STREAMING_CVARS = {
     "r.Streaming.PoolSize": "550",
     "r.Streaming.UseFixedPoolSize": "1",
     "r.Streaming.PoolSizeForMeshes": "64",
     "r.Streaming.LimitPoolSizeToVRAM": "0",
     "r.Streaming.MipBias": "0",
-    "r.MipMapLODBias": "-0.5",
+    "r.MipMapLODBias": "0",
     "r.Streaming.Boost": "1.0",
     "r.Streaming.FramesForFullUpdate": "5",
     "r.Streaming.AmortizeCPUToGPUCopy": "1",
@@ -135,20 +146,24 @@ TEXTURE_STREAMING_CVARS = {
     "r.VT.PoolSizeScale.Group0": "0.35",
     "r.VT.PoolSizeScale.Group1": "0.35",
     "r.VT.PoolSizeScale.Group2": "0.35",
-    "r.MaxAnisotropy": "8",
-    "r.VT.MaxAnisotropy": "8",
+    "r.MaxAnisotropy": "4",
+    "r.VT.MaxAnisotropy": "4",
 }
 
-# Effects: disable distortion/refraction RT (reclaims 3-7 MiB full-screen RT), restore
-# binary-default SSS quality=0 (keep HalfRes=1), and trim distant particles/pools.
+# Effects: disable distortion/refraction RT (reclaims 3-7 MiB full-screen RT), halve
+# separate-translucency resolution (50%, 2.25x fewer particle pixels with zero impact
+# on opaque characters or 720p UI), skip 3D translucency volume blur, keep DetailMode=1
+# across active scalability tiers, restore binary-default SSS quality=0 (keep HalfRes=1),
+# and trim distant particles/pools.
 EFFECTS_CVARS = {
     "r.TranslucencyLightingVolumeDim": "16",
     "r.TranslucencyVolumeBlur": "0",
-    "r.SeparateTranslucencyScreenPercentage": "75",
+    "r.SeparateTranslucencyScreenPercentage": "50",
     "r.DisableDistortion": "1",
     "r.RefractionQuality": "0",
     "r.SSR.Quality": "0",
     "r.SceneColorFormat": "3",
+    "r.DetailMode": "1",
     "r.SSGI.Quality": "0",
     "r.VolumetricCloud": "0",
     "r.EmitterSpawnRateScale": "0.75",
@@ -157,65 +172,72 @@ EFFECTS_CVARS = {
     "r.SSS.Quality": "0",
     "r.SSS.HalfRes": "1",
     "r.ParticleLightQuality": "1",
-    "fx.Niagara.QualityLevel": "2",
 }
 
 # Gentle geometry/LOD/culling reductions: trim distant props, crowds, and tiny lights
 # while keeping close-up characters at LOD0 (use SkeletalMeshLODRadiusScale instead of
-# global SkeletalMeshLODBias=1).
+# global SkeletalMeshLODBias=1) and preserving default 0.03 DepthPrepass Early-Z radius.
 LOD_CULL_CVARS = {
     "r.ViewDistanceScale": "0.8",
     "r.StaticMeshLODDistanceScale": "1.35",
     "r.SkeletalMeshLODRadiusScale": "0.75",
     "foliage.LODDistanceScale": "0.75",
     "r.MinScreenRadiusForLights": "0.045",
-    "r.MinScreenRadiusForDepthPrepass": "0.045",
+    "r.MinScreenRadiusForDepthPrepass": "0.03",
     "a.URO.Enable": "1",
 }
 
 # Under gpu_timestamps = raw, Tegra X1 PTIMER ticks at fixed 614.4 MHz (clock-invariant)
 # while UE4 divides by 1e9, so FrameTimeBudget=20.0 targets 20.0 / 0.6144 = 32.55 ms
 # (~29.3 ms with 10% headroom) instead of 54.2 ms at default 33.3.
-# Floor at 75% (960x540 -> TAAU reconstructs crisp 1280x720; never drops to 480p).
+# Floor at 75% (960x540 -> TAAU reconstructs crisp 1280x720; never drops to 480p), and
+# match CPUBoundScreenPercentage=75 so CPU-bound frames cannot get trapped at 1280x720
+# after exiting menus.
 DYNAMIC_RES_CVARS = {
     "r.ScreenPercentage": "100",
     "r.DynamicRes.OperationMode": "2",
     "r.DynamicRes.FrameTimeBudget": "20.0",
     "r.DynamicRes.MaxScreenPercentage": "100",
     "r.DynamicRes.MinScreenPercentage": "75",
+    "r.DynamicRes.CPUBoundScreenPercentage": "75",
     "r.DynamicRes.TargetedGPUHeadRoomPercentage": "10.0",
 }
 
 # Crisp 720p TAAU (PostProcessAAQuality=3 keeps AAM_TemporalAA with bUseFast=1;
 # TemporalAA.Upsampling=1 + Algorithm=0 + HistoryScreenPercentage=100 selects
 # FTAAStandaloneCS/64 (e27951bf95f05da7) at full 1280x720, paired with Ounce2NX's
-# fast Switch 1 TAAU shader swap).
-# NumBufferedOcclusionQueries=2 + downsampled/parallel occlusion eliminates stalls.
+# fast 30-GPR Switch 1 TAAU swap def8fd6c31359626; R11G11B10History=1 halves TAA
+# history bandwidth & VRAM while keeping the exact same shader permutation and
+# Maxwell formatted SUST.P store).
+# NumBufferedOcclusionQueries=2 eliminates query stalls; keep DownsampledOcclusionQueries=0
+# (avoids extra downsample pass + conservative overdraw) and OcclusionCullParallelPrimFetch=0
+# (avoids 3-core Switch 1 TaskGraph contention).
 AA_OCCLUSION_CVARS = {
     "r.DefaultFeature.AntiAliasing": "2",
     "r.PostProcessAAQuality": "3",
     "r.TemporalAA.Upsampling": "1",
     "r.TemporalAA.Algorithm": "0",
     "r.TemporalAA.HistoryScreenPercentage": "100",
+    "r.TemporalAA.R11G11B10History": "1",
     "r.HZBOcclusion": "0",
     "r.NumBufferedOcclusionQueries": "2",
-    "r.DownsampledOcclusionQueries": "1",
-    "r.OcclusionCullParallelPrimFetch": "1",
+    "r.DownsampledOcclusionQueries": "0",
+    "r.OcclusionCullParallelPrimFetch": "0",
 }
 
-# Switch 1 Maxwell GM20B hardware tiled caching (paired with gpu_tiled_cache = on in
-# profile.ini), disable NVN debug group markers (GPU overhead at default=1), and lower
-# QueueFinishPercentage 25 -> 10 to cut 31-63 ms nvnQueueFinish backpressure stalls.
+# Let Ounce2NX's gpu_tiled_cache = mrt handle Maxwell G-Buffer MRT binning directly
+# (nvn.TiledCaching=0), and disable NVN debug group markers (GPU overhead at default=1).
 NVN_RHI_CVARS = {
-    "nvn.TiledCaching": "1",
+    "nvn.TiledCaching": "0",
     "nvn.DebugGroups": "0",
-    "nvn.QueueFinishPercentage": "10",
 }
 
 # Memory / GC / async-loading stutter controls: 30s normal GC halves 159-361 ms GC
 # stalls while preserving the 512 MiB / 5s low-memory OOM guard; tighter async loading
-# time budgets smooth level-streaming hitches while speeding priority loads.
+# time budgets smooth level-streaming hitches while speeding priority loads. Keep
+# r.ClearSceneMethod=1 (default) to avoid sky/edge smearing without visual verification.
 MEMORY_MISC_CVARS = {
+    "r.ClearSceneMethod": "1",
     "fx.GPUSimulationTextureSizeX": "256",
     "fx.GPUSimulationTextureSizeY": "256",
     "r.DiscardUnusedQuality": "1",
@@ -302,6 +324,9 @@ def patch_base_scalability(text: str) -> str:
                 "r.TemporalAA.HistoryScreenPercentage": AA_OCCLUSION_CVARS[
                     "r.TemporalAA.HistoryScreenPercentage"
                 ],
+                "r.TemporalAA.R11G11B10History": AA_OCCLUSION_CVARS[
+                    "r.TemporalAA.R11G11B10History"
+                ],
             }
         # Keep close-up characters at LOD0 across all tiers (never SkeletalMeshLODBias=1).
         edits[f"ViewDistanceQuality@{tier}"] = {
@@ -319,7 +344,6 @@ def patch_base_scalability(text: str) -> str:
 
         eq = dict(EFFECTS_CVARS)
         if tier == "1":
-            eq["r.DetailMode"] = "2"
             eq["r.MaterialQualityLevel"] = "1 ; High quality"
         edits[f"EffectsQuality@{tier}"] = eq
         edits[f"FoliageQuality@{tier}"] = {
@@ -414,7 +438,8 @@ GrayscaleFontAtlasSize=1024
 def patch_device_profiles(text: str) -> str:
     # sg.PostProcessQuality=1 pulls PostProcessQuality@1's lightweight DoF settings
     # (RingCount=3, no bokeh scatter); sg.AntiAliasingQuality=2 matches r.PostProcessAAQuality=3;
-    # sg.ViewDistanceQuality=2 aligns with r.ViewDistanceScale=0.8 and r.SkeletalMeshLODBias=0.
+    # sg.ViewDistanceQuality=2 aligns with r.ViewDistanceScale=0.8 and r.SkeletalMeshLODBias=0;
+    # sg.FoliageQuality=1 pulls FoliageQuality@1's 0.4 foliage/grass density alongside LODDistanceScale=0.75.
     dp_cvars = merge_cvars(
         {
             "sg.ViewDistanceQuality": "2",
@@ -422,6 +447,7 @@ def patch_device_profiles(text: str) -> str:
             "sg.ShadowQuality": "1",
             "sg.PostProcessQuality": "1",
             "sg.EffectsQuality": "1",
+            "sg.FoliageQuality": "1",
             "sg.AntiAliasingQuality": "2",
             "r.Streaming.MaxTempMemoryAllowed": "32",
             "r.DefaultFeature.AutoExposure": "1",
@@ -458,6 +484,7 @@ def verify_patched_inis(out_dir: str) -> None:
             "r.setres": "1280x720",
             "r.Streaming.MaxTempMemoryAllowed": "32",
             "r.SkeletalMeshLODBias": "0",
+            "sg.FoliageQuality": "1",
         },
         DYNAMIC_RES_CVARS,
         TEXTURE_STREAMING_CVARS,

@@ -799,6 +799,7 @@ typedef struct {
        program), 0 none. */
     uint32_t gprog[DkStage_MaxGraphics];
     uint32_t cprog;          /* bound compute program slot (its own bind point) */
+    uint32_t gfx_image_stages; /* bound graphics stages with load/store images */
     uint32_t dirty;          /* NVN_DIRTY_*: bindings to redo before the next draw/dispatch */
     uint64_t tex_pool[2];    /* last texture/sampler descriptor sets: addr, count (for */
     uint64_t samp_pool[2];   /* a dispatch on the big-scratch queue) */
@@ -836,6 +837,13 @@ typedef struct {
     /* Per deko3d graphics stage: its shader reads a storage buffer the game
        bound no address for (sbuf_missing bit 0: any of them). */
     uint8_t gsbuf_miss;
+    /* Deferred/cached vertex buffer bindings (nvn_dk.c OP_VBUF,
+       flush_vertex_buffers): when gpu_bind_cache is on, OP_VBUF records the
+       extent in vbo_want[] and sets its bit in vbo_dirty; draws and submit
+       end send changed runs via bc_send (kind 4) against vbo_sent[] /
+       vbo_valid. */
+    DkBufExtents vbo_want[16], vbo_sent[16];
+    uint32_t vbo_dirty, vbo_valid;
     /* The vertex buffers and attribute state bound (deko3d's words), for
        nvn_dk.c vtx_check: a draw whose attributes read a buffer slot with
        no buffer. */

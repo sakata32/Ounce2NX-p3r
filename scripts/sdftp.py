@@ -948,14 +948,15 @@ def read_clear_skip(path):
 
 
 def read_tiled_cache(path):
-    """The profile's 'gpu_tiled_cache = off|on|alternate' value, or None."""
+    """The profile's 'gpu_tiled_cache = off|on|alternate|mrt' value, or None."""
     lines = read_key_lines(path, "gpu_tiled_cache")
     if not lines:
         return None
     at, v = lines[-1]
     v = v.strip()
-    if v not in ("off", "on", "alternate"):
-        die("%s: gpu_tiled_cache must be off, on or alternate" % at)
+    v = {"1": "on", "true": "on", "0": "off", "false": "off"}.get(v, v)
+    if v not in ("off", "on", "alternate", "mrt"):
+        die("%s: gpu_tiled_cache must be off, on, alternate or mrt" % at)
     return v
 
 

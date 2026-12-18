@@ -1753,7 +1753,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
              O2N_GAME_INFO_NAME, gi->render_cond_bad_line);
     }
     if (gi->tiled_cache_bad_line) {
-        FAIL("%s line %u: gpu_tiled_cache must be off, on or alternate", O2N_GAME_INFO_NAME,
+        FAIL("%s line %u: gpu_tiled_cache must be off, on, alternate or mrt", O2N_GAME_INFO_NAME,
              gi->tiled_cache_bad_line);
     }
     if (gi->cached_pools_bad_line) {
@@ -2756,7 +2756,9 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                  gi->clear_skip == O2N_CLEAR_SKIP_OFF ? "off" : "alternate");
     }
     o2n_nvn_set_tiled_cache(gi->tiled_cache);
-    if (gi->tiled_cache != O2N_TILED_CACHE_OFF) {
+    if (gi->tiled_cache == O2N_TILED_CACHE_MRT) {
+        O2N_INFO("%s: forced MRT tiled cache (gpu_tiled_cache mrt)", O2N_GAME_INFO_NAME);
+    } else if (gi->tiled_cache != O2N_TILED_CACHE_OFF) {
         O2N_INFO("%s: the game's tiled cache actions reach the GPU%s (gpu_tiled_cache %s)",
                  O2N_GAME_INFO_NAME,
                  gi->tiled_cache == O2N_TILED_CACHE_ON ? "" : ", in turns (alternate)",

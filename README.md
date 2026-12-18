@@ -17,9 +17,9 @@ Switch 1 is missing and converts the game's shaders for its GPU.
 - Fast Fusion
 - Donkey Kong Bananza (experimental, needs overclocking)
 - Mewgenics (experimental)
-- Persona 3 Reload (experimental, needs overclocking — 46 custom Switch 1
-  shader swaps, turbo Maxwell `o2n-uam`, hardware tiled caching, boot rewrite
-  cache, and beginner Setup Wizard GUI in
+- Persona 3 Reload (experimental, needs overclocking — 113 custom Switch 1
+  shader swaps, turbo Maxwell `o2n-uam`, MRT hardware tiled caching, boot
+  rewrite cache, and beginner Setup Wizard GUI in
   [Releases](https://github.com/sakata32/Ounce2NX-p3r/releases); see
   [games/p3r/README.md](games/p3r/README.md) for handheld and charging/docked
   clocks)

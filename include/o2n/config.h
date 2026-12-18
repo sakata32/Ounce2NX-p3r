@@ -349,7 +349,12 @@ enum {
     O2N_NVN_ASK_SPILL = 2,
     O2N_NVN_ASK_ALTERNATE = 3
 };
-enum { O2N_TILED_CACHE_OFF = 0, O2N_TILED_CACHE_ON = 1, O2N_TILED_CACHE_ALTERNATE = 2 };
+enum {
+    O2N_TILED_CACHE_OFF = 0,
+    O2N_TILED_CACHE_ON = 1,
+    O2N_TILED_CACHE_ALTERNATE = 2,
+    O2N_TILED_CACHE_MRT = 3
+};
 enum { O2N_CLEAR_SKIP_ON = 0, O2N_CLEAR_SKIP_OFF = 1, O2N_CLEAR_SKIP_ALTERNATE = 2 };
 enum { O2N_TARGET_BARRIER_ON = 0, O2N_TARGET_BARRIER_OFF = 1, O2N_TARGET_BARRIER_ALTERNATE = 2 };
 enum { O2N_SYNC_AHEAD_OFF = 0, O2N_SYNC_AHEAD_ON = 1, O2N_SYNC_AHEAD_ALTERNATE = 2 };
@@ -657,12 +662,12 @@ typedef struct {
        refuses. */
     uint32_t render_cond;
     uint32_t render_cond_bad_line;
-    /* gpu_tiled_cache = off | on | alternate: whether the game's
+    /* gpu_tiled_cache = off | on | alternate | mrt: whether the game's
        nvnCommandBufferSetTiledCacheAction calls reach the GPU's tiled cache
        (binning) (O2N_TILED_CACHE_*). off drops them, as deko3d never turns
        the tiled cache on. alternate switches with every frame pacing summary,
-       like gpu_barrier_l2. An invalid line sets tiled_cache_bad_line; the
-       boot refuses. */
+       like gpu_barrier_l2. mrt forces caching on eligible 2D multi-target
+       passes. An invalid line sets tiled_cache_bad_line; the boot refuses. */
     uint32_t tiled_cache;
     uint32_t tiled_cache_bad_line;
     /* gpu_cached_pools = uncached | cached: how the GPU memory blocks over

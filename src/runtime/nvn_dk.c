@@ -1862,6 +1862,7 @@ static void note_loaded(uint64_t key, const PackPart *part)
 static const uint8_t *gpu_cpu_any(uint64_t gpu, uint64_t n);
 static const void *c1_cpu(uint64_t gpu);
 static uint64_t tic_addr(const uint32_t *w);
+static uint64_t tic_span(const uint32_t *w);
 static void tic_log(uint32_t qi, uint32_t id, const uint32_t *w, const char *why);
 
 #define IMG_NOTES_MAX 4096u
@@ -6848,6 +6849,7 @@ static void serialize_wait(void)
 }
 
 static void compute_wait(NvnQueueHost *q);
+static void tc_end_mrt(NvnQueueHost *q);
 
 /* Hand-offs of finished lists to the GPU (dkQueueSubmitCommands and the
    flush, which can wait in deko3d for its own fences): ticks and count,
@@ -6856,6 +6858,7 @@ static uint64_t g_handoff_ticks, g_handoff_n;
 
 static void ring_submit(NvnQueueHost *q)
 {
+    tc_end_mrt(q);
     QueueRing *r = &g_rings[q - g_nvn.queues];
     ts_poll();
     /* This list's progress slot, if the list before in it is done (its
@@ -7530,9 +7533,18 @@ static uint32_t g_unbound_cbuf, g_unbound_sbuf;
    draw after any change sends every binding of every stage, one call each.
    The cache is cleared at every submit and device reset. */
 typedef struct {
+    uint32_t ubo, sbuf, tex, img;
+} O2nBindMasks;
+
+static inline void o2n_bind_forget(O2nBindMasks *m)
+{
+    *m = (O2nBindMasks){0};
+}
+
+typedef struct {
     DkBufExtents ubo[DK_NUM_UNIFORM_BUFS], sbuf[DK_NUM_STORAGE_BUFS];
     DkResHandle tex[DK_NUM_TEXTURE_BINDINGS], img[DK_NUM_IMAGE_BINDINGS];
-    uint32_t ubo_m, sbuf_m, tex_m, img_m; /* the slots that hold a value */
+    O2nBindMasks valid; /* the slots that hold a value */
 } StageBinds;
 static StageBinds g_bc[NVN_MAX_QUEUES][DkStage_MaxGraphics];
 static uint32_t g_bind_cache_mode;
@@ -7818,7 +7830,7 @@ static bool g_tc_on;       /* the current window passes the game's actions on */
 static uint32_t g_tc_gen = 1;
 /* Since the last frame pacing summary: the game's actions by value (index 7:
    any other) and its last tile size. */
-static uint64_t g_tc_n[8];
+static uint64_t g_tc_n[8], g_tc_mrt_passes;
 static uint32_t g_tc_tw, g_tc_th;
 
 void o2n_nvn_set_tiled_cache(uint32_t mode)
@@ -7831,6 +7843,7 @@ void o2n_nvn_set_tiled_cache(uint32_t mode)
 /* Sends Enable (on) or Disable to the queue's commands, unless it already did. */
 static void tc_apply(DkCmdBuf cb, NvnReplayState *rs, bool on)
 {
+    on = on && !rs->attachmentless;
     uint8_t want = on ? 1 : 2;
     if (rs->tc_hw == want) {
         return;
@@ -7859,10 +7872,22 @@ static void tc_sync(DkCmdBuf cb, NvnReplayState *rs)
 
 /* A flush while the queue's tiled cache may hold work: before other render
    targets are bound, and before the runtime reads the game's picture. */
-static void tc_flush(DkCmdBuf cb, const NvnReplayState *rs)
+static void tc_flush(DkCmdBuf cb, NvnReplayState *rs)
 {
     if (rs->tc_hw == 1) {
-        dkCmdBufTiledCacheOp(cb, DkTiledCacheOp_Flush);
+        if (g_tc_mode == O2N_TILED_CACHE_MRT) {
+            tc_apply(cb, rs, false);
+        } else {
+            dkCmdBufTiledCacheOp(cb, DkTiledCacheOp_Flush);
+        }
+    }
+}
+
+/* tc_apply already flushes before Disable. Never resume until a new MRT bind. */
+static void tc_end_mrt(NvnQueueHost *q)
+{
+    if (g_tc_mode == O2N_TILED_CACHE_MRT && q->rs.tc_hw == 1) {
+        tc_apply(q->cb, &q->rs, false);
     }
 }
 
@@ -7890,6 +7915,9 @@ static void tc_record(DkCmdBuf cb, NvnReplayState *rs, const RecWords *r)
     }
     if (a == 1 || a == 2) {
         rs->tc_req = (uint8_t)a;
+        if (g_tc_mode == O2N_TILED_CACHE_MRT && a == 1) {
+            return; /* Only an eligible MRT target bind can start a forced pass. */
+        }
         if (g_tc_mode != O2N_TILED_CACHE_OFF) {
             tc_apply(cb, rs, g_tc_on && a == 1);
         }
@@ -7901,7 +7929,10 @@ static void tc_record(DkCmdBuf cb, NvnReplayState *rs, const RecWords *r)
 static void bc_clear(uint32_t qi)
 {
     if (qi < NVN_MAX_QUEUES) {
-        memset(g_bc[qi], 0, sizeof(g_bc[qi]));
+        for (unsigned st = 0; st < DkStage_MaxGraphics; st++) {
+            o2n_bind_forget(&g_bc[qi][st].valid);
+        }
+        g_nvn.queues[qi].rs.vbo_valid = 0;
     }
 }
 
@@ -7909,7 +7940,7 @@ static void bc_clear(uint32_t qi)
    fields: the struct has padding). */
 static bool bc_same(uint32_t kind, const void *want, const void *have, uint32_t i)
 {
-    if (kind < 2) {
+    if (kind < 2 || kind == 4) {
         const DkBufExtents *a = (const DkBufExtents *)want + i;
         const DkBufExtents *b = (const DkBufExtents *)have + i;
         return a->addr == b->addr && a->size == b->size;
@@ -7920,7 +7951,7 @@ static bool bc_same(uint32_t kind, const void *want, const void *have, uint32_t 
 /* Sends the slots of `want` (mask wm) that differ from `have` (mask *hm),
    runs of adjacent slots in one call each, and takes them into `have`.
    With have NULL (no bind cache): every slot of wm, in runs as well.
-   size: bytes per slot; kind 0 uniform, 1 storage, 2 texture, 3 image.
+   size: bytes per slot; kind 0 uniform, 1 storage, 2 texture, 3 image, 4 vertex.
    Only the set bits of wm are looked at: a walk over every slot of each
    kind and stage costs more than the binds it leaves out. */
 static void bc_send(DkCmdBuf cb, DkStage st, uint32_t kind, const void *want, uint32_t wm,
@@ -7931,11 +7962,15 @@ static void bc_send(DkCmdBuf cb, DkStage st, uint32_t kind, const void *want, ui
     if (n < 32) {
         wm &= (1u << n) - 1u;
     }
-    uint32_t need = have ? 0 : wm;
-    for (uint32_t m = have ? wm : 0; m; m &= m - 1u) {
+    if (!wm) {
+        return;
+    }
+    /* Invalid slots always need a bind. Walk only previously sent slots. */
+    uint32_t need = wm;
+    for (uint32_t m = have ? wm & *hm : 0; m; m &= m - 1u) {
         uint32_t i = (uint32_t)__builtin_ctz(m);
-        if (!(*hm >> i & 1) || !bc_same(kind, want, have, i)) {
-            need |= 1u << i;
+        if (bc_same(kind, want, have, i)) {
+            need &= ~(1u << i);
         }
     }
     g_bc_skipped += (uint32_t)__builtin_popcount(wm & ~need);
@@ -7949,13 +7984,22 @@ static void bc_send(DkCmdBuf cb, DkStage st, uint32_t kind, const void *want, ui
             dkCmdBufBindStorageBuffers(cb, st, i, (const DkBufExtents *)w + i, j - i);
         } else if (kind == 2) {
             dkCmdBufBindTextures(cb, st, i, (const DkResHandle *)w + i, j - i);
+        } else if (kind == 4) {
+            dkCmdBufBindVtxBuffers(cb, i, (const DkBufExtents *)w + i, j - i);
         } else {
             dkCmdBufBindImages(cb, st, i, (const DkResHandle *)w + i, j - i);
         }
         g_bc_calls++;
         uint32_t bits = ((j - i >= 32) ? ~0u : ((1u << (j - i)) - 1u)) << i;
         if (h) {
-            memcpy(h + i * size, w + i * size, (j - i) * size);
+            /* A single changed slot needs no variable-size memcpy. */
+            if (j == i + 1 && (kind < 2 || kind == 4)) {
+                ((DkBufExtents *)have)[i] = ((const DkBufExtents *)want)[i];
+            } else if (j == i + 1) {
+                ((DkResHandle *)have)[i] = ((const DkResHandle *)want)[i];
+            } else {
+                memcpy(h + i * size, w + i * size, (j - i) * size);
+            }
             *hm |= bits;
         }
         need &= ~bits;
@@ -7969,7 +8013,7 @@ static void bind_ubo(DkCmdBuf cb, StageBinds *want, DkStage st, uint32_t b, DkBu
     if (want && b < DK_NUM_UNIFORM_BUFS) {
         want->ubo[b].addr = e.addr;
         want->ubo[b].size = e.size;
-        want->ubo_m |= 1u << b;
+        want->valid.ubo |= 1u << b;
         return;
     }
     dkCmdBufBindUniformBuffers(cb, st, b, &e, 1);
@@ -7981,7 +8025,7 @@ static void bind_sbuf(DkCmdBuf cb, StageBinds *want, DkStage st, uint32_t b, DkB
     if (want && b < DK_NUM_STORAGE_BUFS) {
         want->sbuf[b].addr = e.addr;
         want->sbuf[b].size = e.size;
-        want->sbuf_m |= 1u << b;
+        want->valid.sbuf |= 1u << b;
         return;
     }
     dkCmdBufBindStorageBuffers(cb, st, b, &e, 1);
@@ -7993,12 +8037,12 @@ static void bind_tex(DkCmdBuf cb, StageBinds *want, DkStage st, uint32_t b, DkRe
 {
     if (want && !image && b < DK_NUM_TEXTURE_BINDINGS) {
         want->tex[b] = h;
-        want->tex_m |= 1u << b;
+        want->valid.tex |= 1u << b;
         return;
     }
     if (want && image && b < DK_NUM_IMAGE_BINDINGS) {
         want->img[b] = h;
-        want->img_m |= 1u << b;
+        want->valid.img |= 1u << b;
         return;
     }
     if (image) {
@@ -8065,7 +8109,7 @@ static void skip_log_shader(const NvnQueueHost *q, const char *tag, uint32_t st,
         uint32_t b = s->cbuf[k].binding;
         const DkBufExtents *have = qi < NVN_MAX_QUEUES && st < DkStage_MaxGraphics &&
                                            b < DK_NUM_UNIFORM_BUFS &&
-                                           (g_bc[qi][st].ubo_m >> b & 1)
+                                           (g_bc[qi][st].valid.ubo >> b & 1)
                                        ? &g_bc[qi][st].ubo[b]
                                        : NULL;
         O2N_INFO("NVN: %s:   stage %u shader %016lx binding %u = bank %u at 0x%lx (0x%lx "
@@ -8666,7 +8710,7 @@ static void emit_bindings(DkCmdBuf cb, NvnReplayState *rs, bool compute, uint32_
         if (!compute && qi < NVN_MAX_QUEUES && st < DkStage_MaxGraphics) {
             /* Only the masks (not all 688 bytes, for each stage of each
                draw): bc_send reads a slot only where its bit is set. */
-            want_s.ubo_m = want_s.sbuf_m = want_s.tex_m = want_s.img_m = 0;
+            o2n_bind_forget(&want_s.valid);
             want = &want_s;
         }
         /* The support buffer: one block for every shader, at binding 0,
@@ -8924,14 +8968,14 @@ static void emit_bindings(DkCmdBuf cb, NvnReplayState *rs, bool compute, uint32_
         }
         if (want) {
             StageBinds *have = g_bind_cache ? &g_bc[qi][st] : NULL;
-            bc_send(cb, st, 0, want->ubo, want->ubo_m, have ? have->ubo : NULL,
-                    have ? &have->ubo_m : NULL, DK_NUM_UNIFORM_BUFS, sizeof(DkBufExtents));
-            bc_send(cb, st, 1, want->sbuf, want->sbuf_m, have ? have->sbuf : NULL,
-                    have ? &have->sbuf_m : NULL, DK_NUM_STORAGE_BUFS, sizeof(DkBufExtents));
-            bc_send(cb, st, 2, want->tex, want->tex_m, have ? have->tex : NULL,
-                    have ? &have->tex_m : NULL, DK_NUM_TEXTURE_BINDINGS, sizeof(DkResHandle));
-            bc_send(cb, st, 3, want->img, want->img_m, have ? have->img : NULL,
-                    have ? &have->img_m : NULL, DK_NUM_IMAGE_BINDINGS, sizeof(DkResHandle));
+            bc_send(cb, st, 0, want->ubo, want->valid.ubo, have ? have->ubo : NULL,
+                    have ? &have->valid.ubo : NULL, DK_NUM_UNIFORM_BUFS, sizeof(DkBufExtents));
+            bc_send(cb, st, 1, want->sbuf, want->valid.sbuf, have ? have->sbuf : NULL,
+                    have ? &have->valid.sbuf : NULL, DK_NUM_STORAGE_BUFS, sizeof(DkBufExtents));
+            bc_send(cb, st, 2, want->tex, want->valid.tex, have ? have->tex : NULL,
+                    have ? &have->valid.tex : NULL, DK_NUM_TEXTURE_BINDINGS, sizeof(DkResHandle));
+            bc_send(cb, st, 3, want->img, want->valid.img, have ? have->img : NULL,
+                    have ? &have->valid.img : NULL, DK_NUM_IMAGE_BINDINGS, sizeof(DkResHandle));
         }
     }
     if (!compute) {
@@ -10266,6 +10310,107 @@ static inline void fold_copy(NvnQueueHost *q, uint32_t c)
     }
 }
 
+/* Check the active texture bindings again at draw time. Programs and
+   descriptors can change without another target bind. */
+static bool tc_mrt_hazard(const NvnReplayState *rs)
+{
+    const RecRenderTargets *r = &rs->last_rt;
+    if (rs->gfx_image_stages || r->ncolor < 2 || r->ncolor > 8) {
+        return true;
+    }
+    uint64_t base[9], size[9];
+    unsigned count = r->ncolor + (r->depth.tex != 0);
+    for (unsigned i = 0; i < count; i++) {
+        const RecTarget *rt = i < r->ncolor ? &r->color[i] : &r->depth;
+        const NvnTexHost *t = nvn_tex_host(rt->tex);
+        const NvnView *v = &rt->view;
+        if (!t || !t->ok || t->target != NVN_TARGET_2D || t->samples > 1 ||
+            ((v->set & NVN_VIEW_TARGET) && v->target != NVN_TARGET_2D) ||
+            ((v->set & NVN_VIEW_LAYERS) && (v->min_layer || v->nlayers > 1))) {
+            return true;
+        }
+        base[i] = tex_img_gpu(t);
+        if (!base[i] || !t->ibytes) {
+            return true;
+        }
+        size[i] = t->ibytes;
+        for (unsigned j = 0; j < i; j++) {
+            if (base[i] - base[j] < size[j] || base[j] - base[i] < size[i]) {
+                return true;
+            }
+        }
+    }
+    for (unsigned ns = 0; ns < NVN_STAGE_COMPUTE; ns++) {
+        unsigned st = k_dk_stage[ns];
+        const NvnShader *s = prog_stage_shader(rs->gprog[st], st);
+        if (!s) {
+            continue;
+        }
+        if (s->nimg) {
+            return true;
+        }
+        const uint8_t *u13_cpu = NULL;
+        uint64_t u13_sz = 0;
+        bool u13_loaded = false;
+        for (unsigned k = 0; k < s->ntex + s->nc2tex; k++) {
+            uint32_t handle = 0;
+            if (k < s->ntex) {
+                uint32_t slot = s->tex[k].slot;
+                if (slot & O2N_PACK_TEX_FROM_IMAGE) {
+                    return true;
+                }
+                handle = (uint32_t)rs->tex[ns][slot & 31];
+            } else {
+                const NvnC2Tex *ct = &s->c2tex[k - s->ntex];
+                if (ct->kind & O2N_PACK_C2_SSBO) {
+                    continue;
+                }
+                if (ct->kind & O2N_PACK_C2_IMAGE) {
+                    return true;
+                }
+                if (ct->kind & O2N_PACK_C2_UBO13) {
+                    if (!u13_loaded) {
+                        u13_loaded = true;
+                        if (rs->ubo[ns][13][0] && rs->ubo[ns][13][1]) {
+                            uint64_t want_sz = rs->ubo[ns][13][1] < 0x1000u ? rs->ubo[ns][13][1]
+                                                                            : 0x1000u;
+                            u13_cpu = gpu_cpu_any(rs->ubo[ns][13][0], want_sz);
+                            if (u13_cpu) {
+                                u13_sz = want_sz;
+                            }
+                        }
+                    }
+                    if (!u13_cpu || (uint64_t)ct->tex + 4 > u13_sz) {
+                        return true;
+                    }
+                    memcpy(&handle, u13_cpu + ct->tex, 4);
+                } else {
+                    handle = c2_word(rs, ns, ct->tex);
+                }
+            }
+            const uint32_t *tic = tic_words(rs, handle & 0xfffffu);
+            if (!tic) {
+                return true;
+            }
+            uint64_t addr = tic_addr(tic), span = tic_span(tic);
+            for (unsigned i = 0; i < count; i++) {
+                if (addr - base[i] < size[i] || base[i] - addr < span) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static void flush_vertex_buffers(NvnQueueHost *q)
+{
+    NvnReplayState *rs = &q->rs;
+    bc_send(q->cb, DkStage_Vertex, 4, rs->vbo_want, rs->vbo_dirty, rs->vbo_sent,
+            &rs->vbo_valid, 16, sizeof(DkBufExtents));
+    rs->vbo_dirty = 0;
+}
+
 static bool draw_ready(NvnQueueHost *q, uint32_t prim)
 {
     /* A vertex shader, and every bound graphics stage's program loaded.
@@ -10340,6 +10485,10 @@ static bool draw_ready(NvnQueueHost *q, uint32_t prim)
         g_skip_last = true;
         return false;
     }
+    if (__builtin_expect(g_tc_mode == O2N_TILED_CACHE_MRT && q->rs.tc_hw == 1, 0) &&
+        tc_mrt_hazard(&q->rs)) {
+        tc_end_mrt(q);
+    }
     if (q->rs.graw) {
         raw_prepare(q, false, NULL);
     }
@@ -10354,6 +10503,9 @@ static bool draw_ready(NvnQueueHost *q, uint32_t prim)
         return false;
     }
     compute_order(q);
+    if (q->rs.vbo_dirty) {
+        flush_vertex_buffers(q);
+    }
     q->draws++;
     fp_draw(q);
     mk_mark(q, false);
@@ -10382,6 +10534,7 @@ static void bind_program(NvnQueueHost *q, const RecProgram *r)
         rs->dirty |= NVN_DIRTY_COMPUTE;
     }
     if (mask & DkStageFlag_GraphicsMask) {
+        rs->gfx_image_stages &= ~mask;
         for (uint32_t st = 0; st < DkStage_MaxGraphics; st++) {
             if (mask & (1u << st)) {
                 rs->gprog[st] = r->prog;
@@ -10428,6 +10581,9 @@ static void bind_program(NvnQueueHost *q, const RecProgram *r)
                 csh = &p->sh[i]->shader;
             } else {
                 sh[n++] = &p->sh[i]->shader;
+                if (p->sh[i]->dk_stage < DkStage_MaxGraphics && p->sh[i]->nimg) {
+                    rs->gfx_image_stages |= 1u << p->sh[i]->dk_stage;
+                }
             }
         }
     }
@@ -14035,6 +14191,9 @@ static void clear_texture(NvnQueueHost *q, const RecClearTex *r)
         const DkImageView *pc[8];
         bool has_depth;
         uint32_t n = rt_views(&back, cv, pc, &dv, &has_depth);
+        if (!n && !has_depth && rs->tc_hw == 1) {
+            tc_apply(cb, rs, false);
+        }
         rt_bind(cb, rs, &back, pc, n, has_depth ? &dv : NULL);
     }
     /* No scissor set yet: deko3d's initial one, 0 to 0xFFFF (its queue
@@ -14352,6 +14511,7 @@ static void state_op(NvnQueueHost *q, const RecWords *r)
         dkCmdBufDiscardDepthStencil(cb);
         break;
     case ST_RESOLVE_DEPTH:
+        tc_end_mrt(q);
         dkCmdBufResolveDepthValues(cb);
         break;
     default:
@@ -15404,6 +15564,11 @@ static __attribute__((noinline)) void held_send(NvnQueueHost *q)
             if (h->vbuf & (1u << s)) {
                 DkBufExtents e = {h->vbuf_addr[s], h->vbuf_size[s]};
                 dkCmdBufBindVtxBuffers(cb, s, &e, 1);
+                q->rs.vbuf_addr[s] = e.addr;
+                q->rs.vtx_ok &= e.addr != 0;
+                /* A held bind bypasses bc_send and supersedes any queued value. */
+                q->rs.vbo_valid &= ~(1u << s);
+                q->rs.vbo_dirty &= ~(1u << s);
                 g_held_sent++;
             }
         }
@@ -16033,7 +16198,14 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
             g_tb_added++;
         }
         rs->rt_written = 0;
+        bool was_attachmentless = rs->attachmentless;
+        if (!n && !has_depth && rs->tc_hw == 1) {
+            tc_apply(cb, rs, false);
+        }
         rt_bind(cb, rs, r, pc, n, has_depth ? &dv : NULL);
+        if (was_attachmentless && !rs->attachmentless && g_tc_on && rs->tc_req == 1) {
+            tc_apply(cb, rs, true);
+        }
         rs->rt_layers = (uint16_t)rt_layers(r, cv, n, has_depth ? &dv : NULL);
         if (has_depth) {
             depth_seen_note(q, r->depth.tex);
@@ -16084,6 +16256,12 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         }
         if (n && has_depth && (dw != g_rt_w || dh != g_rt_h)) {
             rt_mismatch(g_rt_w, g_rt_h, dw, dh, -1);
+        }
+        if (g_tc_mode == O2N_TILED_CACHE_MRT && n >= 2 && n == r->ncolor &&
+            (!r->depth.tex || has_depth) && !rs->attachmentless && rs->rt_layers == 1 &&
+            !tc_mrt_hazard(rs)) {
+            tc_apply(cb, rs, true);
+            g_tc_mrt_passes++;
         }
         o2n_saltynx_bind(n != 0, dw, dh);
         fp_bind(q, r, n, has_depth);
@@ -16238,13 +16416,18 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         const RecBuffer *r = pl;
         DkBufExtents e = {r->addr, (uint32_t)r->size};
         if (r->slot < 16) {
+            rs->vbo_want[r->slot] = e;
             note_uncached_buf(r->addr, 1, "vertex");
             if (rs->unshown) {
                 o2n_held_vbuf(&rs->held, r->slot, e.addr, e.size);
                 g_held_recs++;
                 break;
             }
-            dkCmdBufBindVtxBuffers(cb, r->slot, &e, 1);
+            if (g_bind_cache) {
+                rs->vbo_dirty |= 1u << r->slot;
+            } else {
+                dkCmdBufBindVtxBuffers(cb, r->slot, &e, 1);
+            }
             rs->vbuf_addr[r->slot] = r->addr;
             rs->vtx_ok &= r->addr != 0;
         }
@@ -16482,6 +16665,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_DISPATCH: {
+        tc_end_mrt(q);
         const RecWords *r = pl;
         if (!r->words[0] || !r->words[1] || !r->words[2]) {
             /* No work. Not passed on: a compute job with a zero grid size
@@ -16545,12 +16729,14 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_BARRIER: {
+        tc_end_mrt(q);
         const RecWords *r = pl;
         barrier(q, r->words[0]);
         fp_count(q, true, r->words[0]);
         break;
     }
     case OP_FENCE: {
+        tc_end_mrt(q);
         const RecWords *r = pl;
         uint32_t s = r->words[0];
         if (s && s <= NVN_MAX_SYNCS) {
@@ -16567,6 +16753,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_WAIT: {
+        tc_end_mrt(q);
         const RecWords *r = pl;
         uint32_t s = r->words[0];
         if (s && s <= NVN_MAX_SYNCS && g_nvn.syncs[s - 1].state == 1) {
@@ -16575,6 +16762,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_COPY_BUF: {
+        tc_end_mrt(q);
         const RecCopyBuf *r = pl;
         fp_note(q, true);
         if (r->size && r->size <= 0xFFFFFFFFull) {
@@ -16584,6 +16772,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_COPY_B2T: {
+        tc_end_mrt(q);
         const RecCopyB2T *r = pl;
         fp_note(q, true);
         DkImageView v;
@@ -16621,6 +16810,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_COPY_T2B: {
+        tc_end_mrt(q);
         /* The reverse of OP_COPY_B2T: the game reads a texture region back
            into a buffer (copy strides 0: packed). */
         const RecCopyT2B *r = pl;
@@ -16659,6 +16849,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_COPY_T2T: {
+        tc_end_mrt(q);
         const RecCopyT2T *r = pl;
         fp_note(q, true);
         DkImageView sv, dv;
@@ -16844,12 +17035,15 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         state_op(q, pl);
         break;
     case OP_CLEAR_TEX:
+        tc_end_mrt(q);
         clear_texture(q, pl);
         break;
     case OP_CLEAR_BUF:
+        tc_end_mrt(q);
         clear_buffer(q, pl);
         break;
     case OP_DISPATCH_INDIRECT: {
+        tc_end_mrt(q);
         const RecBuffer *r = pl;
         NvnProgHost *p = nvn_prog_host(rs->cprog);
         if (!p || p->state != 1 || !r->addr || (r->addr & 3)) {
@@ -16930,6 +17124,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_RESOLVE: {
+        tc_end_mrt(q);
         const RecResolve *r = pl;
         const NvnTexHost *s = nvn_tex_host(r->src.tex), *d = nvn_tex_host(r->dst.tex);
         DkImageView sv, dv;
@@ -16954,6 +17149,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         break;
     }
     case OP_EVENT:
+        tc_end_mrt(q);
         event_op(q, pl);
         break;
     case OP_MULTI_DRAW_COUNT:
@@ -17090,10 +17286,16 @@ static void rw_pick(void)
     g_rw.mode = g_rw.left ? (uint8_t)((g_rw.gen & 1) ^ rw_hash_bit(g_rw.gen >> 1)) : g_rw.keep;
 }
 
-/* At a submit's end: its replay's ticks and records. */
+/* At a submit's end: its replay's ticks and records. During a trial, ignore
+   empty submits and outlier hitch submits (>10 us/record) so a single 100-300ms
+   submit spike cannot poison a 64-frame trial and lock replay into a slower
+   mode for RW_HOLD frames. */
 static void rw_count(uint64_t ticks, uint64_t recs)
 {
     if (g_rw.left) {
+        if (!recs || ticks * 625 / 12 > recs * 10000) {
+            return;
+        }
         g_rw.ticks[g_rw.mode] += ticks;
         g_rw.recs[g_rw.mode] += recs;
     } else {
@@ -17310,6 +17512,10 @@ static uint32_t submit(uint32_t slot, uint32_t n, const uint64_t *handles, uint3
     }
     if (q->rs.held.held) {
         held_send(q);
+    }
+    /* NVN state survives a submit, including binds after its last draw. */
+    if (q->rs.vbo_dirty) {
+        flush_vertex_buffers(q);
     }
     {
         uint32_t un = q->rs.unshown ? 1 : 0;
@@ -20422,16 +20628,22 @@ static void fp_pass_log(uint64_t n)
         }
         O2N_INFO("frame pacing: armed clears ended a frame by:%s", dl ? dis : " nothing");
     }
+    if (g_tc_mode == O2N_TILED_CACHE_MRT) {
+        O2N_INFO("frame pacing: forced MRT tiled cache: %lu.%lu passes enabled a frame",
+                 X10(g_tc_mrt_passes * 10 / n));
+    }
     O2N_INFO("frame pacing: tiled cache actions from the game: enable %lu, disable %lu, flush "
              "(3) %lu, flush (4) %lu, other %lu; its tile size %ux%u; the actions %s these "
              "frames (gpu_tiled_cache %s)",
              (unsigned long)g_tc_n[1], (unsigned long)g_tc_n[2], (unsigned long)g_tc_n[3],
              (unsigned long)g_tc_n[4],
              (unsigned long)(g_tc_n[0] + g_tc_n[5] + g_tc_n[6] + g_tc_n[7]), g_tc_tw, g_tc_th,
-             g_tc_mode == O2N_TILED_CACHE_OFF ? "were dropped in"
-             : g_tc_on                        ? "reached the GPU in"
-                                              : "were held back (tiled cache disabled) in",
+             g_tc_mode == O2N_TILED_CACHE_MRT   ? "were overridden in"
+             : g_tc_mode == O2N_TILED_CACHE_OFF ? "were dropped in"
+             : g_tc_on                          ? "reached the GPU in"
+                                                : "were held back (tiled cache disabled) in",
              g_tc_mode == O2N_TILED_CACHE_ON          ? "on"
+             : g_tc_mode == O2N_TILED_CACHE_MRT       ? "mrt"
              : g_tc_mode == O2N_TILED_CACHE_ALTERNATE ? "alternate"
                                                       : "off");
     for (uint32_t i = 0; i < k; i++) {
@@ -21585,6 +21797,7 @@ static void fp_window_log(void)
         g_barrier_l2 = !g_barrier_l2;
     }
     memset(g_tc_n, 0, sizeof(g_tc_n));
+    g_tc_mrt_passes = 0;
     if (g_tc_mode == O2N_TILED_CACHE_ALTERNATE && ALT_FLIP()) {
         g_tc_on = !g_tc_on;
         g_tc_gen++;

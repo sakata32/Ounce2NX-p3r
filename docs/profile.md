@@ -84,6 +84,7 @@ the GPU and timing keys:
 | Key | What it does |
 |---|---|
 | `gpu_render_condition = on \| off` | the game's occlusion tests reach the GPU, so hidden objects are not drawn (default `on`) |
+| `gpu_tiled_cache = off \| on \| alternate \| mrt` | default `off` ignores game cache actions; `on` follows them and `alternate` switches each frame pacing window; `mrt` forces caching only on eligible 2D passes with at least two color targets and checks for texture/target hazards (check the forced pass count in the frame pacing summary) |
 | `gpu_gs_fold = on \| off` | geometry shaders that only copy a triangle into several layers, such as a shadow map's, run as plain draws, which is much faster (default `on`). It uses the list `shaders.gsfold` the shader build writes next to the pack |
 | `present_pacing = on \| off` | the game starts its next frame later when it would only wait for the screen, so input shows up sooner (default `off`) |
 | `gpu_swapchain_images = game \| 2 \| 3 \| 4` | how many screen images the game gets (default `game`, its own count). Fewer means less input lag, and a late frame shows the last picture once more |

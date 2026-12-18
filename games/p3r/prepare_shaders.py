@@ -11,6 +11,7 @@ Original P3R fragment shader optimization techniques credited to P4rfa1t/Ounce2N
 import argparse
 import gzip
 import hashlib
+import importlib.util
 from pathlib import Path
 import re
 
@@ -1561,6 +1562,16 @@ def swaps():
                     yield key, expected, transform, destination
 
 
+def _run_sibling(name, folder, out):
+    mod_path = PROFILE / name
+    if not mod_path.is_file():
+        return
+    spec = importlib.util.spec_from_file_location(mod_path.stem, mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.prepare(folder, out)
+
+
 def prepare(folder, out):
     pending = {}
     for key, expected, transform, destination in swaps():
@@ -1583,6 +1594,8 @@ def prepare(folder, out):
         for destination, result in pending.items():
             (out / (destination + ".glsl")).write_bytes(result)
     print(f"Prepared {len(pending)} shaders in {out}")
+    _run_sibling("prepare_shaders_vs.py", folder, out)
+    _run_sibling("prepare_shaders_ps_extra.py", folder, out)
 
 
 def main():
