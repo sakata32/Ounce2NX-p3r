@@ -160,7 +160,7 @@ index 337aedc..31757fa 100644
     typedef std::list<ValueDef *>::const_iterator DefCIterator;
  
 diff --git a/mesa-imported/codegen/nv50_ir_emit_gm107.cpp b/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
-index 04717c8..13613eb 100644
+index 04717c8..9c7b9bc 100644
 --- a/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
 +++ b/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
 @@ -3291,6 +3291,20 @@ CodeEmitterGM107::emitSULDx()
@@ -184,7 +184,50 @@ index 04717c8..13613eb 100644
     switch (insn->dType) {
     case TYPE_S8:   type = 1; break;
     case TYPE_U16:  type = 2; break;
-@@ -4119,7 +4133,13 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
+@@ -3315,13 +3329,20 @@ CodeEmitterGM107::emitSUREDx()
+ {
+    const TexInstruction *insn = this->insn->asTex();
+    uint8_t type = 0, subOp;
++   // Ounce2NX change: an image bound by number has its own encoding (SUATOM
++   // with bit 54 clear): the handle in bits 36-48, the type in bits 51-53
++   // (Ryujinx's decoder tables and yuzu's instruction list; Mesa's NAK
++   // encodes the register form). The register form has no immediate: with
++   // the load and store's bit 51 the atomic took its handle from a register
++   // nothing had set, and the image was never written.
++   const bool bound = insn->src(2).getFile() != FILE_GPR;
+ 
+    if (insn->subOp == NV50_IR_SUBOP_ATOM_CAS)
+-      emitInsn(0xeac00000);
++      emitInsn(bound ? 0xea800000 : 0xeac00000);
+    else
+-      emitInsn(0xea600000);
++      emitInsn(bound ? 0xea000000 : 0xea600000);
+ 
+-   if (insn->op == OP_SUREDB)
++   if (insn->op == OP_SUREDB && !bound)
+       emitField(0x34, 1, 1);
+    emitSUTarget();
+ 
+@@ -3345,13 +3366,16 @@ CodeEmitterGM107::emitSUREDx()
+       subOp = insn->subOp;
+    }
+ 
+-   emitField(0x24, 3, type);
++   emitField(bound ? 0x33 : 0x24, 3, type);
+    emitField(0x1d, 4, subOp);
+    emitGPR  (0x14, insn->src(1));
+    emitGPR  (0x08, insn->src(0));
+    emitGPR  (0x00, insn->def(0));
+ 
+-   emitSUHandle(2);
++   if (bound)
++      emitField(0x24, 13, insn->getSrc(2)->asImm()->reg.data.u32);
++   else
++      emitSUHandle(2);
+ }
+ 
+ /*******************************************************************************
+@@ -4119,7 +4143,13 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
     if (delay <= GM107_MIN_ISSUE_DELAY && (wr & rd) != 7) {
        // Barriers take one additional clock cycle to become active on top of
        // the clock consumed by the instruction producing it.

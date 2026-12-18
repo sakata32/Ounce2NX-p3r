@@ -1,6 +1,6 @@
-# Persona 3 Reload on Switch 1 (Ounce2NX `v0.1.6` Fork)
+# Persona 3 Reload on Switch 1 (Ounce2NX-p3r)
 
-Experimental Switch 1 support for **Persona 3 Reload** (Switch 2 update `262144` / `v1.03`, Unreal Engine 4.27 `SageNVN`), built on top of [Ounce2NX `v0.1.6`](https://github.com/traumzip/Ounce2NX).
+Experimental Switch 1 support for **Persona 3 Reload** (Switch 2 update `262144` / `v1.03`, Unreal Engine 4.27 `SageNVN`) in [`sakata32/Ounce2NX-p3r`](https://github.com/sakata32/Ounce2NX-p3r), built on top of [Ounce2NX `v0.1.6`](https://github.com/traumzip/Ounce2NX).
 
 > **Legal / Clean-Room Notice:** This repository and its Releases contain **no** copyrighted game files, **no** encryption keys (`prod.keys` or UE4 AES keys), **no** compiled shader packs, **no** `.pak`/`.nsp` files, and **no** game artwork. You must supply your own Switch 2 dump of the game and your own keys, and build everything locally on your PC.
 
@@ -8,7 +8,7 @@ Experimental Switch 1 support for **Persona 3 Reload** (Switch 2 update `262144`
 
 ## Beginner Quickstart (Easy Setup Wizard GUI — No Terminal Needed!)
 
-If you just want to play the game on your Switch 1 without typing terminal commands, use the **Beginner Setup Wizard** from **[GitHub Releases](../../releases)**:
+If you just want to play the game on your Switch 1 without typing terminal commands, use the **Beginner Setup Wizard** from **[GitHub Releases](https://github.com/sakata32/Ounce2NX-p3r/releases)**:
 
 ### What You Need
 1. A modded **Switch 1** running Atmosphère (tested on HOS `21.2.0` / Atmosphère `1.11.1`) + an NSP installer (e.g. DBI).
@@ -19,7 +19,7 @@ If you just want to play the game on your Switch 1 without typing terminal comma
 6. A PC with **Linux** (including Steam Deck) or **Windows 10/11 with WSL2** (`wsl --install -d Ubuntu`).
 
 ### 4 Simple Steps
-1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the latest [GitHub Release](../../releases) and unzip it.
+1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the latest [GitHub Release](https://github.com/sakata32/Ounce2NX-p3r/releases) and unzip it.
 2. Start the visual Setup Wizard:
    - **Linux / SteamOS:** double-click or run `./Start-P3R-Wizard.sh`
    - **Windows (WSL2):** double-click `Start-P3R-Wizard-Windows-WSL.bat`
@@ -30,24 +30,26 @@ If you just want to play the game on your Switch 1 without typing terminal comma
    - **Step 3 — Build:** Click **Start Build**! The wizard automatically unpacks configs & shaders, compiles all ~32,246 Switch 1 shaders (with live ETA and safe stop/resume), builds `pakchunk6-Sage.pak` + `__chunks` + `Persona 3 Reload.nsp`, and splits any `>= 4 GiB` files into FAT32-safe `.o2n-parts`.
    - **Step 4 — Install on Switch:** Copy the finished `SD_CARD_READY` folder to your Switch SD card root, install `sdmc:/switch/ounce2nx/install/Persona 3 Reload.nsp` with DBI, and launch!
 
-### Recommended Switch Clocks
-- `profile.ini` requests `performance_profile = 0x92220007` (`1020 / 460.8 / 1600 MHz` handheld).
-- Menus and cutscenes hit **30 FPS** at stock clocks; heavy 3D areas benefit from `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) for a locked 30 FPS.
+### Switch Clocks & Overclocking
+- **Overclocking is optional** (`overclocking = not_required` in `games/p3r/profile.ini`).
+- Menus and cutscenes hit **30 FPS** at stock handheld clocks; optional `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) or the Ounce2NX settings app's handheld performance profile helps keep heavy 3D areas locked at 30 FPS.
 
 ---
 
 ## What This Fork Adds on Top of Ounce2NX `v0.1.6`
 
-1. **GPUScene & Compute Runtime Fixes (`src/runtime/nvn_dk.c`, `nvn_priv.h`, `nvn.c`)**
+1. **GPUScene, Compute, Performance & Stability Runtime Fixes (`src/runtime/nvn_dk.c`, `nvn_priv.h`, `nvn.c`, `src/common/spanset.c`)**
    - Includes `NVN_POOL_SHADER_CODE` (`0xe2`) memory pools in `raw_build()` so UE4's `FScatterCopyCS` can populate GPUScene `PrimitiveSceneData` (fixes invisible 3D static meshes).
    - Populates the Compute UBO descriptor table (`0x210..0x30F`) in `c0_stage()` and pre-maps UBO 13 shader-pool pointers (`raw_premap_u13`).
    - Fixes the `nvn_dk.c` zero-scratch check (`g_pack_scratch_said`), saving **24 MiB** of permanent GPU scratch on Queue 1 (`26 MiB -> 2 MiB`).
    - Enables `texture_size` mip cutting (`tex_cut`) on `NVN_POOL_COMPRESSIBLE` pools with tight 64 KiB `NvnRange` blocks (leaving 1-level UI/portraits untouched) and enables hash-verified dead-pool reclaim (`fin_keep`) on finalized `0xe2` pools.
+   - Ports upstream NVN performance and stability improvements: finalized-pool stale texture descriptor placeholder (`#126`), compute constant ring aging (`#127`), O(1) bitmap texture slot allocator (`#128`), and expandable GPU span index + fast timestamp/event/UBO-13 GPU->CPU lookups (`#129`).
 2. **NEON H.264 Movie Decoder (`src/runtime/movie.c`, `movie_vpx.c`, `app/Makefile`)**
    - Links devkitPro's `libavcodec` (`ff_h264_decoder` minimal single-codec registry, GPU-arena DPB frames with zero newlib heap overhead, zero-delay `FF_THREAD_SLICE`) so CriWare H.264 cutscenes play at 30 FPS and exit cleanly.
-3. **Shader Pipeline Fixes (`tools/shaders/o2n_shbuild.py`, `tools/host/o2n_shpack.py`)**
+3. **Shader Pipeline & `uam` Fixes (`tools/shaders/o2n_shbuild.py`, `tools/host/o2n_shpack.py`, `tools/shaders/uam/`)**
    - Sets `"gs_input": "triangles"` for UE4 geometry shaders (`ctl[0x58] == 4`).
    - Broadens `TXQ_NAME` (`cb16`) and rewrites `cb0_40000000[32]` texture/image fallback arrays to `GL_ARB_bindless_texture` (guarding 4-channel `.xyzw` bindless `imageLoad` shaders from Mesa's `.xyxy` TGSI bug), bringing compiled shader coverage to **32,246 / 32,285 (99.88%)** — including 100% of vertex, pixel, geometry, and GlobalShaderCache compute shaders.
+   - Ports `uam` bound `SUATOM` encoding (`#158`), fixing 9 live P3R bound `imageAtomic` lighting/reflection shaders (`5 CS + 4 PS`, including `FLightGridInjectionCS`).
 4. **Persona 3 Reload Profile & 14 Binary Patches (`games/p3r/`)**
    - `01-address-region.ini`: caps UE4's default virtual address region `62 GiB -> 48 GiB` to fit Switch 1's alias space.
    - `10-render-size.ini`: switches hardcoded `1920x1080` display/swapchain & 4 kernel RTs to native Switch 1 `1280x720`.
@@ -72,6 +74,8 @@ If you just want to play the game on your Switch 1 without typing terminal comma
 ### 1. Build the Runtime, Shader Tools, and Wrapper NSP
 
 ```bash
+git clone https://github.com/sakata32/Ounce2NX-p3r.git
+cd Ounce2NX-p3r
 ./scripts/bootstrap.sh
 source scripts/env.sh
 make shader-tools

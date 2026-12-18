@@ -93,6 +93,13 @@
         {"module": "neg_add"},
         {"module": "branch_to_start"}
       ]
+    },
+    {
+      "id": "713c8946ab748224",
+      "what": "an atomic on an image bound by number (imageAtomic*) has its own encoding: SUATOM with bit 54 clear, the handle in bits 36 to 48 and the type in bits 51 to 53. It was given the register form, which took the handle from a register nothing had set, and the image was never written",
+      "rule": [
+        {"glsl": "imageAtomic"}
+      ]
     }
   ]
 }

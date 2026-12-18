@@ -3,6 +3,28 @@
 What each release fixes, adds, improves or removes. The release workflow puts
 a version's list into its release notes (`scripts/release-notes.sh`).
 
+## 0.1.6-p3r.2
+
+Performance, stability, and shader-correctness update for **Persona 3 Reload** on Switch 1 ([`sakata32/Ounce2NX-p3r`](https://github.com/sakata32/Ounce2NX-p3r)). Rebuild the title NSP (and let the Setup Wizard or `o2n_shbuild.py` update targeted `imageAtomic` shaders) to pick up all fixes.
+
+### Easy Start (Beginners — Recommended for Persona 3 Reload)
+
+1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the Assets below and extract it.
+2. Double-click **`Start-P3R-Wizard.sh`** (Linux / SteamOS) or **`Start-P3R-Wizard-Windows-WSL.bat`** (Windows with WSL2).
+3. Follow the 4 visual steps in your browser — existing shader work folders automatically recompile only the targeted `imageAtomic` shaders and rebuild `Persona 3 Reload.nsp` + Build-ID-matched EdiZon cheats.
+
+### Fixed
+
+- **`uam` bound image atomics (`SUATOM`, upstream PR `#158`)**: fixes bound `imageAtomic*` instruction encoding so 9 live Persona 3 Reload lighting and reflection-capture shaders (`5 CS + 4 PS`, including `FLightGridInjectionCS` `3fdd45586d31a96a`) write to their bound image descriptors instead of an uninitialized register handle.
+- **Finalized pool texture descriptor safety (upstream PR `#126`)**: replaces stale texture descriptors referencing finalized memory pools with a safe placeholder and invalidates descriptors before submit, preventing GPU page faults during heavy level streaming.
+- **Compute constant ring aging (upstream PR `#127`)**: re-stages unchanged compute `c0`/`c2`/push constant blocks once the 2 MiB compute ring ages past 128 KiB, preventing compute constant corruption in long sessions.
+
+### Improved
+
+- **O(1) bitmap texture slot allocator (upstream PR `#128`)**: replaces linear texture-slot scans with an 8 KiB free-slot bitmap (`__builtin_ctzll`) and narrower lock scope, reducing streaming-frame texture-init hitches.
+- **Expandable GPU span index and fast GPU->CPU lookups (upstream PR `#129`)**: allows the GPU span index to grow dynamically past 4,096 blocks and accelerates timestamp, event, buffer, and UBO-13 GPU->CPU lookups across long play sessions.
+- **Overclocking marked optional (`games/p3r/profile.ini`)**: changed `overclocking = required` to `overclocking = not_required` so Persona 3 Reload is listed under standard (non-overclock-required) games in the desktop app.
+
 ## 0.1.6-p3r.1
 
 Experimental **Persona 3 Reload** Switch 1 support on top of Ounce2NX `v0.1.6`, plus a beginner-friendly Setup Wizard GUI so you don't need any terminal commands.

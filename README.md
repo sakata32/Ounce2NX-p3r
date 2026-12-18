@@ -1,4 +1,8 @@
-# Ounce2NX
+# Ounce2NX-p3r
+
+[Ounce2NX-p3r](https://github.com/sakata32/Ounce2NX-p3r) is a fork of
+[Ounce2NX](https://github.com/traumzip/Ounce2NX) adding experimental **Persona 3
+Reload** support on Switch 1 (plus a beginner-friendly Setup Wizard GUI).
 
 Ounce2NX runs Switch 2 games natively on a Switch 1, from your own game
 dumps. Each game gets its own installable NSP.
@@ -13,8 +17,10 @@ Switch 1 is missing and converts the game's shaders for its GPU.
 - Fast Fusion
 - Donkey Kong Bananza (experimental, needs overclocking)
 - Mewgenics (experimental)
-- Persona 3 Reload (experimental — includes beginner Setup Wizard GUI in
-  [Releases](../../releases); see [games/p3r/README.md](games/p3r/README.md))
+- Persona 3 Reload (experimental, overclocking optional — includes beginner
+  Setup Wizard GUI in
+  [Releases](https://github.com/sakata32/Ounce2NX-p3r/releases); see
+  [games/p3r/README.md](games/p3r/README.md))
 
 The desktop app shows experimental games. To hide them, set
 **Settings** > **Experimental** to **Hidden**.
@@ -33,8 +39,9 @@ The desktop app shows experimental games. To hide them, set
 
 ## Getting started on Linux
 
-1. Download `Ounce2NX-x86_64.AppImage` from [Releases](../../releases) and
-   start it:
+1. Download `Ounce2NX-x86_64.AppImage` (or
+   `Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip` for Persona 3 Reload) from
+   [Releases](https://github.com/sakata32/Ounce2NX-p3r/releases) and start it:
 
    ```bash
    chmod +x Ounce2NX-x86_64.AppImage
@@ -109,6 +116,11 @@ Nintendo. Game names belong to their owners.
 
 ## Credits
 
+- [Ounce2NX](https://github.com/traumzip/Ounce2NX): upstream Switch 2 -> Switch 1
+  compatibility runtime, shader pipeline, and desktop app
+- [arthur-moebios/Ounce2NX](https://github.com/arthur-moebios/Ounce2NX): upstream
+  `uam` bound `SUATOM`, descriptor safety, compute constant ring aging, bitmap
+  texture slot allocator, and expandable GPU span index PRs
 - [devkitPro](https://devkitpro.org/), [libnx](https://github.com/switchbrew/libnx),
   deko3d and uam: toolchain, system library and graphics
 - [nxnative](https://github.com/seedds/nxnative): the video decoder
