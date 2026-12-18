@@ -53,32 +53,46 @@ TEXTURE_LOD_GROUPS = [
 
 # Shared Switch 1 CVar definitions (single source of truth across BaseScalability,
 # SageEngine, and SageDeviceProfiles so no section contradicts another).
+# Shadows: disable 6-face GS point-light cubemaps (ECVF_ReadOnly, 0 shader risk) and
+# trim CSM to 1x768px cascade while keeping character/per-object shadows crisp.
 SHADOW_CVARS = {
-    "r.Shadow.CSM.MaxCascades": "2",
-    "r.Shadow.MaxResolution": "1024",
-    "r.Shadow.MaxCSMResolution": "1024",
+    "r.SupportPointLightWholeSceneShadows": "0",
+    "r.Shadow.CSM.MaxCascades": "1",
+    "r.Shadow.MaxResolution": "512",
+    "r.Shadow.MaxCSMResolution": "768",
+    "r.Shadow.RadiusThreshold": "0.035",
+    "r.Shadow.DistanceScale": "0.6",
+    "r.Shadow.Preshadows": "0",
+    "r.Shadow.PerObject": "1",
+    "r.Shadow.TexelsPerPixel": "0.9",
+    "r.Shadow.CSM.TransitionScale": "0.5",
+    "r.Shadow.CachedShadowsCastFromMovablePrimitives": "0",
+    "r.Shadow.WholeSceneShadowCacheMb": "16",
+    "r.Shadow.CachePreshadow": "0",
+    "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "1",
     "r.DistanceFieldShadowing": "0",
     "r.DistanceFieldAO": "0",
     "r.VolumetricFog": "0",
     "r.CapsuleShadows": "0",
-    "r.Shadow.WholeSceneShadowCacheMb": "16",
-    "r.Shadow.CachePreshadow": "1",
-    "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "2",
 }
 
+# Post-process: disable full-res HZB SSAO (Atlus Switch 2 Perf default) and 2x8-step
+# Contact Shadows raymarch; switch AutoExposure from 64-bin Histogram CS to cooked
+# Basic AutoExposure CS (MethodOverride=2) and trim Bloom chain to Quality=3.
 POSTPROCESS_CVARS = {
     "r.MotionBlurQuality": "0",
-    "r.AmbientOcclusionLevels": "1",
-    "r.AmbientOcclusionMipLevelFactor": "1.0",
-    "r.AmbientOcclusionMaxQuality": "60",
-    "r.AmbientOcclusionRadiusScale": "1",
+    "r.AmbientOcclusionLevels": "0",
+    "r.AmbientOcclusionMaxQuality": "0",
+    "r.AmbientOcclusionRadiusScale": "0.0",
+    "r.ContactShadows": "0",
     "r.DepthOfFieldQuality": "1",
     "r.RenderTargetPoolMin": "0",
     "r.EyeAdaptationQuality": "2",
+    "r.EyeAdaptation.MethodOverride": "2",
     "r.Upscale.Quality": "2",
     "r.Tonemapper.Quality": "5",
     "r.Tonemapper.GrainQuantization": "1",
-    "r.BloomQuality": "5",
+    "r.BloomQuality": "3",
     "r.Filter.SizeScale": "0.8",
     "r.LightShaftQuality": "1",
     "r.LensFlareQuality": "0",
@@ -108,32 +122,42 @@ TEXTURE_STREAMING_CVARS = {
 }
 
 EFFECTS_CVARS = {
-    "r.TranslucencyLightingVolumeDim": "32",
+    "r.TranslucencyLightingVolumeDim": "16",
+    "r.TranslucencyVolumeBlur": "0",
+    "r.SeparateTranslucencyScreenPercentage": "75",
     "r.SSR.Quality": "0",
     "r.SceneColorFormat": "3",
     "r.SSGI.Quality": "0",
     "r.VolumetricCloud": "0",
     "r.EmitterSpawnRateScale": "0.75",
-    "r.TranslucencyVolumeBlur": "1",
     "r.SSS.Quality": "1",
     "r.SSS.HalfRes": "1",
     "r.ParticleLightQuality": "1",
     "fx.Niagara.QualityLevel": "2",
 }
 
+# Under gpu_timestamps = raw, Tegra X1 PTIMER ticks at fixed 614.4 MHz (clock-invariant)
+# while UE4 divides by 1e9, so FrameTimeBudget=20.0 targets 20.0 / 0.6144 = 32.55 ms
+# (~29.3 ms with 10% headroom) instead of 54.2 ms at default 33.3.
 DYNAMIC_RES_CVARS = {
     "r.ScreenPercentage": "100",
     "r.DynamicRes.OperationMode": "2",
+    "r.DynamicRes.FrameTimeBudget": "20.0",
     "r.DynamicRes.MaxScreenPercentage": "100",
-    "r.DynamicRes.MinScreenPercentage": "75",
+    "r.DynamicRes.MinScreenPercentage": "66.7",
     "r.DynamicRes.TargetedGPUHeadRoomPercentage": "10.0",
 }
 
+# Native-res fast TAA (PostProcessAAQuality=3 keeps AAM_TemporalAA with bUseFast=1;
+# TemporalAA.Upsampling=0 runs TAA at DynamicRes scene res instead of full 720p).
+# NumBufferedOcclusionQueries=2 eliminates 1-frame render-thread query reuse stalls.
 AA_OCCLUSION_CVARS = {
     "r.DefaultFeature.AntiAliasing": "2",
     "r.PostProcessAAQuality": "3",
-    "r.TemporalAA.Upsampling": "1",
+    "r.TemporalAA.Upsampling": "0",
+    "r.TemporalAA.Algorithm": "0",
     "r.HZBOcclusion": "0",
+    "r.NumBufferedOcclusionQueries": "2",
 }
 
 MEMORY_MISC_CVARS = {
@@ -211,6 +235,12 @@ def merge_cvars(*dicts: dict) -> dict:
 def patch_base_scalability(text: str) -> str:
     edits = {}
     for tier in ("0", "1", "2", "3", "Cine"):
+        if tier != "0":
+            edits[f"AntiAliasingQuality@{tier}"] = {
+                "r.PostProcessAAQuality": AA_OCCLUSION_CVARS["r.PostProcessAAQuality"],
+                "r.TemporalAA.Upsampling": AA_OCCLUSION_CVARS["r.TemporalAA.Upsampling"],
+                "r.TemporalAA.Algorithm": AA_OCCLUSION_CVARS["r.TemporalAA.Algorithm"],
+            }
         edits[f"ShadowQuality@{tier}"] = dict(SHADOW_CVARS)
         edits[f"PostProcessQuality@{tier}"] = dict(POSTPROCESS_CVARS)
 
@@ -257,6 +287,7 @@ def patch_game_sage_engine(text: str) -> str:
     )
     console_vars = merge_cvars(
         {"r.DefaultFeature.AutoExposure": "1"},
+        DYNAMIC_RES_CVARS,
         TEXTURE_STREAMING_CVARS,
         AA_OCCLUSION_CVARS,
         POSTPROCESS_CVARS,
@@ -279,6 +310,8 @@ r.DefaultFeature.AntiAliasing=2
 r.DefaultFeature.AutoExposure=True
 r.UsePreExposure=True
 r.EyeAdaptationQuality=2
+r.EyeAdaptation.MethodOverride=2
+r.SupportPointLightWholeSceneShadows=0
 r.DefaultFeature.MotionBlur=False
 r.DiscardUnusedQuality=1
 fx.GPUSimulationTextureSizeX=256
@@ -313,8 +346,6 @@ def patch_device_profiles(text: str) -> str:
             "r.Streaming.MaxTempMemoryAllowed": "32",
             "r.DefaultFeature.AutoExposure": "1",
             "r.ShadowQuality": "3",
-            "r.Shadow.RadiusThreshold": "0.01",
-            "r.Shadow.DistanceScale": "0.7",
             "r.RefractionQuality": "1",
         },
         TEXTURE_STREAMING_CVARS,
@@ -332,7 +363,11 @@ def patch_device_profiles(text: str) -> str:
     pat = re.compile(r"\[Sage DeviceProfile\].*?(?=\[SageConsole DeviceProfile\])", re.S)
     assert pat.search(text), "Could not locate [Sage DeviceProfile] section in SageDeviceProfiles.ini"
     text = pat.sub(lod_section + sage_section, text, count=1)
-    text = text.replace("+CVars=r.TranslucencyLightingVolumeDim=64", "+CVars=r.TranslucencyLightingVolumeDim=32")
+    text = re.sub(
+        r"\+CVars=r\.TranslucencyLightingVolumeDim=\d+",
+        f"+CVars=r.TranslucencyLightingVolumeDim={EFFECTS_CVARS['r.TranslucencyLightingVolumeDim']}",
+        text,
+    )
     return text
 
 
