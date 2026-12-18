@@ -3,6 +3,44 @@
 What each release fixes, adds, improves or removes. The release workflow puts
 a version's list into its release notes (`scripts/release-notes.sh`).
 
+## 0.1.6-p3r.4
+
+Major **Switch 1 GPU shader optimization and hang-protection update** for **Persona 3 Reload** ([`sakata32/Ounce2NX-p3r`](https://github.com/sakata32/Ounce2NX-p3r)), combining our custom 30-GPR 720p TAAU shader and `pakchunk6-Sage.pak` Switch 1 tuning with **27 clean-room Switch 1 fragment shader replacements** and **SageNVN GPU timestamp timeout protection** adapted from [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX) (MIT). Rebuild `game.ini` and `shaders.fix.pack` (via the Setup Wizard or CLI — your existing `shaders.pack` is reused in seconds without recompiling all ~32,246 shaders!).
+
+### Easy Start (Beginners — Recommended for Persona 3 Reload)
+
+1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the Assets below and extract it.
+2. Double-click **`Start-P3R-Wizard.sh`** (Linux / SteamOS) or **`Start-P3R-Wizard-Windows-WSL.bat`** (Windows with WSL2).
+3. Follow the 4 visual steps in your browser — reuse your existing shader work folder so the ~32,246 base shaders are skipped while the wizard builds `shaders.fix.pack` (containing our 30-GPR TAAU + all 27 optimized fragment shaders) and updated `game.ini` in seconds.
+
+### Recommended Overclock (`sys-clk` — Overclocking Required)
+
+- **Handheld (on battery):** CPU `1224 MHz`, GPU `614 MHz` *(Mariko / OLED / Lite; older V1 Erista: `460 MHz` on battery or `614 MHz` while charging)*, MEM `1600 MHz`.
+- **Charging / Docked:** CPU `1581 MHz`, GPU `614 MHz` *(locked 30 FPS)* or `768 MHz` *(keeps dynamic resolution pinned near native 720p)*, MEM `1600 MHz`.
+
+### Fixed
+
+- **SageNVN GPU timestamp spin-loop hang protection (`games/p3r/patches/13-report-timeout.ini`, `games/p3r/asm/13-report-timeout.s`)**: ported the 18-word ARM64 code cave from [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX) (MIT) bounding SageNVN's two infinite GPU-timestamp spin-loops (`main+0x40185d4`, `main+0x4018688`) to `2^25` ticks (`~1.75 s` at `19.2 MHz`), preventing permanent game freezes if a GPU timestamp report is delayed.
+
+### Improved
+
+- **27 clean-room Switch 1 fragment shader optimizations (`games/p3r/prepare_shaders.py`, `games/p3r/patches/37..42-*.ini`)**: adapted all 27 Persona 3 Reload fragment shader optimizations from [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX) (MIT) cleanly onto upstream `v0.1.6` `o2n_xlate` GLSL with standard `fp_s*` SSBOs and static samplers (zero `o2nLoad`, zero `o2n-uam` fork, 0 B local memory spill across all 27 shaders, 100% `.json` ABI parity, and zero cached-shader invalidation):
+  - **Reflections (`38-reflections.ini`)**: `reflect:lite` (default) shares sky SH irradiance across diffuse and reflection passes and stops overlapping capture loops early when skylight covers the tail (`da326343`: `59g/32w -> 46g/40w`, `b6e377d0`: `61g/32w -> 54g/36w`, saving **~1.4–2.1 ms/f** at 614 MHz); `reflect:fast` keeps 100% visual parity (`51g/36w` & `53g/36w`).
+  - **Contact shadows / deferred lighting (`39-contact-shadows.ini`)**: `contact:off` (default) strips both dead contact-shadow raymarch loops, guards bit-5 shadow and custom-data fetches, and flattens the 11-way shading-model dispatch (`39b62a40`: `70g/28w/40.9 KB -> 52g/36w/32.8 KB`, saving **~0.4–0.7 ms/f** with zero visual change under `preset:s1` since `pakchunk6` sets `r.ContactShadows=0`).
+  - **G-buffer BasePass materials (`40-gbuffer.ini`)**: `gbuffer:fast` (default) folds guaranteed mask-7 decal branches on 15 shaders and delays SH3 light-volume `textureLod` pairs + hoists emissive scalars on 6 light-volume shaders, lifting all 16 BasePass shaders from `53–60g / 32–36w` to **`38–48g / 40–48w`** (+8 to +16 warps/SM, 100% visual parity, saving **~0.6–1.4 ms/f**).
+  - **Radial blur spike guard (`41-post.ini`)**: `post:fast` (default) replaces the unbounded `(2r+1)^2` blur loop (`33ee9bcf`) with an equal-area `<= 7x7` grid using the shader's static sampler, eliminating **2–5 ms** All-Out Attack and transition GPU spikes.
+  - **Translucency & forward lighting (`42-translucency.ini`)**: `trans:fast` (default) computes depth-fade opacity before volumetric fog (`dacb8f20`: `18g -> 13g`) and hoists material lighting-channel rejection before the forward BRDF loop while eliminating phantom loop-carried register cycles (`15a98045` & `58d85cfb`: `91g/20w -> 74g/24w`).
+  - **Ambient occlusion (`37-ambient-occlusion.ini`)**: `ao:fast` (default, 8-tap `55g/36w -> 43g/40w`) and `ao:off` (`4g/64w` full-visibility stub) optimize `preset:stock` (under default `preset:s1`, `pakchunk6` already disables SSAO via `r.AmbientOcclusionLevels=0`).
+- **Incremental shader-swap preparation pipeline (`tools/shaders/o2n_shbuild.py`, `tools/host/o2n_shpack.py`)**: ported `--strict-swaps`, `--swap-pack`, and automatic read-only `prepare_shaders.py` execution (`python3 -I -B`) from [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX) (MIT) while preserving git-tracked `custom_shaders/` precedence (`def8fd6c31359626.glsl`), `rewrite_bindless_cb0`, and `UBO13`/`C2_SSBO` packing.
+
+### New
+
+- **6 new `Ounce2NX.nro` per-game shader optimization groups (`games/p3r/patches/37..42-*.ini`)**: **Reflections** (`Lite` / `Fast` / `Original`), **Contact shadows shader** (`Stripped` / `Original`), **G-buffer materials** (`Fast` / `Original`), **Radial blur** (`Bounded` / `Original`), **Translucency** (`Fast` / `Original`), and **Ambient occlusion** (`Fast` / `Off` / `Original`) — all toggleable per-game in Settings without rebuilding shaders.
+
+### Credits
+
+- Thanks to [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX) (MIT) for the Persona 3 Reload fragment shader optimization analysis and techniques, the `prepare_shaders.py` / `--swap-pack` workflow design, and the SageNVN GPU timestamp timeout code cave.
+
 ## 0.1.6-p3r.3
 
 Major **OOM fix, GPU performance boost, and crisp 720p TAAU visual quality upgrade** for **Persona 3 Reload** on Switch 1 ([`sakata32/Ounce2NX-p3r`](https://github.com/sakata32/Ounce2NX-p3r)). Rebuild `Persona 3 Reload.nsp`, `game.ini`, `pakchunk6-Sage.pak`, and `shaders.fix.pack` (via the Setup Wizard or CLI — your existing compiled `shaders.pack` is reused without full shader recompilation!).

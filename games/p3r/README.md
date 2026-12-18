@@ -35,10 +35,16 @@ If you just want to play the game on your Switch 1 without typing terminal comma
   - **Handheld (on battery):** **CPU `1224 MHz`**, **GPU `614 MHz`** *(Mariko / OLED / Lite — on older V1 Erista Switches, stay at `460 MHz` on battery or plug in a charger for `614 MHz`)*, **MEM `1600 MHz`**.
   - **Charging / Docked:** **CPU `1581 MHz`**, **GPU `614 MHz`** *(locked 30 FPS)* or **`768 MHz`** *(keeps dynamic resolution pinned near native 720p)*, **MEM `1600 MHz`**.
   - *(Without `sys-clk`, `performance_profile = 0x92220007` still sets `1020 / 460.8 / 1600 MHz` automatically in handheld mode.)*
-- Inside **`Ounce2NX.nro`**, Persona 3 Reload exposes per-game graphics options:
+- Inside **`Ounce2NX.nro`**, Persona 3 Reload exposes per-game graphics & shader options:
   - **Graphics preset:** `Switch 1 (Balanced)` *(default, recommended)* or `Switch 2 (High)` *(restores Switch 2 High shadow/AO runtime overrides for docked / high-OC setups)*.
   - **Anisotropic filtering:** `4x` *(default)*, `8x`, or `2x`.
-  - **TAAU shader:** `Fast (Switch 1)` *(default, lightweight custom 720p TAAU shader swap)* or `Stock (heavier)`.
+  - **TAAU shader:** `Fast (Switch 1)` *(default, lightweight 30-GPR custom 720p TAAU shader swap)* or `Stock (heavier)`.
+  - **Reflections:** `Lite (shared sky + shorter loops)` *(default, -1.4 to -2.1 ms/f)*, `Fast (visual parity)`, or `Original`.
+  - **Contact shadows shader:** `Stripped (recommended)` *(default, 70 -> 52 GPR; zero visual diff under `preset:s1`)* or `Original`.
+  - **G-buffer materials:** `Fast (lower GPRs)` *(default, lifts 16 BasePass shaders to 40–48 warps/SM with 100% visual parity)* or `Original`.
+  - **Radial blur:** `Bounded (<=7x7 grid)` *(default, eliminates All-Out Attack GPU spikes)* or `Original`.
+  - **Translucency:** `Fast (lower GPRs)` *(default, opacity-before-fog + channel-mask BRDF hoist, 91 -> 74 GPR)* or `Original`.
+  - **Ambient occlusion:** `Fast (8 samples)` *(default)*, `Off`, or `Original (12 samples)` *(under default `preset:s1`, `pakchunk6` disables SSAO; these optimize `preset:stock`)*.
 
 ---
 
@@ -56,12 +62,14 @@ If you just want to play the game on your Switch 1 without typing terminal comma
    - Sets `"gs_input": "triangles"` for UE4 geometry shaders (`ctl[0x58] == 4`).
    - Broadens `TXQ_NAME` (`cb16`) and rewrites `cb0_40000000[32]` texture/image fallback arrays to `GL_ARB_bindless_texture` (guarding 4-channel `.xyzw` bindless `imageLoad` shaders from Mesa's `.xyxy` TGSI bug), bringing compiled shader coverage to **32,246 / 32,285 (99.88%)** — including 100% of vertex, pixel, geometry, and GlobalShaderCache compute shaders.
    - Ports `uam` bound `SUATOM` encoding (`#158`), fixing 9 live P3R bound `imageAtomic` lighting/reflection shaders (`5 CS + 4 PS`, including `FLightGridInjectionCS`).
-4. **Persona 3 Reload Profile, Memory/GPU Tuning & 18 Binary Patches (`games/p3r/`)**
+4. **Persona 3 Reload Profile, Memory/GPU Tuning, Binary Patches & 28 Custom Shader Swaps (`games/p3r/`)**
    - `profile.ini`: sets `lazy_heap_mib = 2816` (`GetInfo(21) ~3,110 MiB`, UE4 budget `~2,788 MiB`) to unlock UE4's native `svcUnmapPhysicalMemory` page eviction and `gc.LowMemory.MemoryThresholdMB=512` across long play sessions; sets `gpu_target_barrier = off` to eliminate 68–122 redundant full-GPU stalls/frame; sets `dynamic_floor = 960x540` (`75%..100%` -> crisp 720p TAAU) and pins `performance_profile = 0x92220007`.
    - `01-address-region.ini`: caps UE4's default virtual address region `62 GiB -> 48 GiB` to fit Switch 1's alias space.
    - `10-render-size.ini`: switches hardcoded `1920x1080` display/swapchain & 4 kernel RTs to native Switch 1 `1280x720`, clamps the 7 static `1920x1080` `.uasset` `UTextureRenderTarget2D` loads to `1280x720` in `UTextureRenderTarget2D::PostLoad()` (`-39 MiB` RAM, leaving CriWare Mana 1080p video untouched), and skips the boot preset applier's runtime `r.DynamicRes.FrameTimeBudget 33.3/16.6` overrides so our raw-PTIMER-calibrated `20.0 ms` budget holds.
+   - `13-report-timeout.ini` & `asm/13-report-timeout.s`: 18-word ARM64 code cave (credited to [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX), MIT) bounding SageNVN's two infinite GPU-timestamp spin-loops (`main+0x40185d4`, `main+0x4018688`) to `~1.75 s` (`2^25` ticks at `19.2 MHz`).
    - `20-shadow-preset.ini`: exposes `Ounce2NX.nro` **Graphics preset** (`Switch 1 (Balanced)` default skipping `main+0x0b314d4` Switch 2 High CVar overrides while preserving the native 30fps cap, or `Switch 2 (High)`) and **Anisotropic filtering** (`4x` default / `8x` / `2x`).
-   - `30-fast-taau.ini`: swaps heavy stock Switch 2 `FTAAStandaloneCS` (`e27951bf95f05da7`) for a lightweight Switch 1 custom TAAU shader (`games/p3r/custom_shaders/`) via `Ounce2NX.nro` **TAAU shader** (`Fast (Switch 1)` default or `Stock (heavier)`).
+   - `30-fast-taau.ini`: swaps heavy stock Switch 2 `FTAAStandaloneCS` (`e27951bf95f05da7`) for a lightweight 30-GPR Switch 1 custom TAAU shader (`games/p3r/custom_shaders/def8fd6c31359626.glsl`) via `Ounce2NX.nro` **TAAU shader** (`Fast (Switch 1)` default or `Stock (heavier)`).
+   - `prepare_shaders.py` & `patches/37..42-*.ini`: clean-room, stdlib-only, hash-pinned generator producing 27 Switch 1 fragment shader replacements across 24 P3R shaders (`ao`, `reflect:lite/fast`, `contact:off`, `gbuffer:fast` x16, `post:fast`, `trans:fast` x3) targeting upstream `v0.1.6` GLSL with 0 B local spill and 100% `.json` ABI parity — optimization techniques credited to [`P4rfa1t/Ounce2NX`](https://github.com/P4rfa1t/Ounce2NX) (MIT).
 5. **Clean-Room Helper Tools (`games/p3r/tools/`)**
    - `p3r_wizard.py`: beginner-friendly local web Setup Wizard GUI (zero pip dependencies).
    - `extract_ue4_shaders.py`: scans already-unpacked UE4 files (`GlobalShaderCache-SF_GLSL_SAGE.bin` + unpacked IoStore chunks) for `LSLGS` NVN2 shaders into Ounce2NX's `parts/` + `shaders.tsv` layout.

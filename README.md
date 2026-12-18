@@ -122,6 +122,9 @@ Nintendo. Game names belong to their owners.
 - [arthur-moebios/Ounce2NX](https://github.com/arthur-moebios/Ounce2NX): upstream
   `uam` bound `SUATOM`, descriptor safety, compute constant ring aging, bitmap
   texture slot allocator, and expandable GPU span index PRs
+- [P4rfa1t/Ounce2NX](https://github.com/P4rfa1t/Ounce2NX) (MIT): Persona 3
+  Reload fragment shader optimization techniques, `prepare_shaders.py` /
+  `--swap-pack` workflow design, and SageNVN GPU timestamp timeout code cave
 - [devkitPro](https://devkitpro.org/), [libnx](https://github.com/switchbrew/libnx),
   deko3d and uam: toolchain, system library and graphics
 - [nxnative](https://github.com/seedds/nxnative): the video decoder

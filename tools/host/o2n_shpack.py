@@ -11,6 +11,9 @@ wins, so list reruns first. --base PACK (it and its parts) adds every entry
 of an existing pack whose key no input has, unchanged: a fix pack is updated
 with a few rebuilt modules without the folders it was made from.
 
+--swap-pack PACK KEY,KEY,... keeps those private replacements in the output
+fix pack across full and incremental builds. Other old entries are discarded.
+
 shaders.fix.pack beside a pack belongs to the pack writer: the runtime
 searches it first, so one left from an earlier build would replace newer
 entries. Writing a pack's parts removes it. With --fix-pack and the pack
@@ -542,9 +545,12 @@ def old_dfdy_count(pack):
     return sum(1 for v in have.values() if v)
 
 
-def remove_fix(out, why):
-    """Removes the fix pack beside the pack at out (see --fix-pack)."""
+def update_fix(out, entries, why):
+    """Keep private replacements alongside any incremental changes."""
     fix = os.path.join(os.path.dirname(os.path.abspath(out)), FIX_NAME)
+    if entries:
+        keys = sorted(entries, key=lambda k: int(k, 16))
+        return write_part(fix, keys, [entries[k] for k in keys])
     if os.path.exists(fix):
         os.remove(fix)
         print("%s removed: %s" % (fix, why))
@@ -566,7 +572,19 @@ def main():
     part_bytes = 3584 << 20
     base = None
     fix_mode = False
-    while args[:1] in (["--part-mib"], ["--base"], ["--fix-pack"]):
+    swaps = {}
+    while args[:1] in (["--part-mib"], ["--base"], ["--fix-pack"], ["--swap-pack"]):
+        if args[0] == "--swap-pack":
+            if len(args) < 3:
+                sys.exit(__doc__)
+            try:
+                entries, _ = read_pack(args[1])
+                swaps.update({k: entries[k] for k in args[2].split(",")})
+            except (OSError, ValueError, struct.error, KeyError) as e:
+                sys.exit("cannot load shader_swap replacements from %s: %s" % (args[1], e))
+            del entries
+            args = args[3:]
+            continue
         if args[0] == "--fix-pack":
             fix_mode, args = True, args[1:]
             continue
@@ -588,7 +606,7 @@ def main():
             if not name.endswith(".dksh"):
                 continue
             key = name[:-5]
-            if key in chosen or len(key) != 16:
+            if key in chosen or key in swaps or len(key) != 16:
                 continue
             mp = os.path.join(meta, key + ".json")
             if not os.path.exists(mp):
@@ -630,15 +648,17 @@ def main():
         remove_record(out)
     if fix_mode and main_pack and os.path.exists(out):
         plan = fix_plan(out, keys, blobs)
-        if isinstance(plan, list) and 16 + sum(24 + len(blobs[i]) for i in plan) > part_bytes:
+        swap_bytes = sum(24 + len(b) for b in swaps.values())
+        if isinstance(plan, list) and 16 + swap_bytes + sum(24 + len(blobs[i]) for i in plan) > part_bytes:
             plan = "the changes do not fit in one file"
         if isinstance(plan, list):
             if not plan:
                 print("%s: all %d shaders as they are in the pack" % (out, len(keys)))
-                remove_fix(out, "no shader differs from the pack's")
+                update_fix(out, swaps, "no shader differs from the pack's")
                 return
             fix = os.path.join(os.path.dirname(os.path.abspath(out)), FIX_NAME)
-            fsize = write_part(fix, [keys[i] for i in plan], [blobs[i] for i in plan])
+            swaps.update((keys[i], blobs[i]) for i in plan)
+            fsize = update_fix(out, swaps, "")
             print("%s: %d of %d shaders differ from %s (%.1f MiB); its parts are left as they "
                   "are" % (fix, len(plan), len(keys), out, fsize / 2**20))
             if refused:
@@ -669,7 +689,7 @@ def main():
         if os.path.exists(part_name(out, n)):
             os.remove(part_name(out, n))
     if main_pack:
-        remove_fix(out, "the pack holds its shaders")
+        update_fix(out, swaps, "the pack holds its shaders")
     by = {}
     for k in keys:
         by[stages[k]] = by.get(stages[k], 0) + 1
