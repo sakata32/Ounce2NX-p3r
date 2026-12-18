@@ -31,8 +31,10 @@ If you just want to play the game on your Switch 1 without typing terminal comma
    - **Step 4 — Install on Switch:** Copy the finished `SD_CARD_READY` folder to your Switch SD card root, install `sdmc:/switch/ounce2nx/install/Persona 3 Reload.nsp` with DBI, and launch!
 
 ### Switch Clocks, Overclocking & `Ounce2NX.nro` Options
-- **Overclocking is optional** (`overclocking = not_required`, `performance_profile = 0x92220007` = `1020 / 460.8 / 1600 MHz` handheld default in `games/p3r/profile.ini`).
-- With `gpu_target_barrier = off` and empty render-target deferral enabled, 3D gameplay gains substantial GPU headroom; optional `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) further smooths heavy 3D areas or the **Switch 2 (High)** preset.
+- **Overclocking is required** (`overclocking = required` in `games/p3r/profile.ini`) for smooth 30 FPS at crisp 720p TAAU. Recommended **`sys-clk`** profiles:
+  - **Handheld (on battery):** **CPU `1224 MHz`**, **GPU `614 MHz`** *(Mariko / OLED / Lite — on older V1 Erista Switches, stay at `460 MHz` on battery or plug in a charger for `614 MHz`)*, **MEM `1600 MHz`**.
+  - **Charging / Docked:** **CPU `1581 MHz`**, **GPU `614 MHz`** *(locked 30 FPS)* or **`768 MHz`** *(keeps dynamic resolution pinned near native 720p)*, **MEM `1600 MHz`**.
+  - *(Without `sys-clk`, `performance_profile = 0x92220007` still sets `1020 / 460.8 / 1600 MHz` automatically in handheld mode.)*
 - Inside **`Ounce2NX.nro`**, Persona 3 Reload exposes per-game graphics options:
   - **Graphics preset:** `Switch 1 (Balanced)` *(default, recommended)* or `Switch 2 (High)` *(restores Switch 2 High shadow/AO runtime overrides for docked / high-OC setups)*.
   - **Anisotropic filtering:** `4x` *(default)*, `8x`, or `2x`.

@@ -1182,8 +1182,9 @@ class WizardRunner:
                     "   sdmc:/switch/ounce2nx/install/Persona 3 Reload.nsp\n\n"
                     "3. Launch Persona 3 Reload from the Switch HOME menu!\n"
                     "   - First launch loads shaders (~15-20s), then enters the game.\n"
-                    "   - Recommended sys-clk handheld clocks for locked 30 FPS in heavy 3D areas:\n"
-                    "     GPU 614-768 MHz, RAM 1600 MHz.\n"
+                    "   - Overclocking required (sys-clk) for smooth 30 FPS at crisp 720p TAAU:\n"
+                    "     * Handheld (battery): CPU 1224 MHz, GPU 614 MHz (Mariko/OLED/Lite; V1 Erista: 460 MHz on battery or 614 MHz charging), MEM 1600 MHz\n"
+                    "     * Charging / Docked:  CPU 1581 MHz, GPU 614 MHz (locked 30 FPS) or 768 MHz (near-native 720p), MEM 1600 MHz\n"
                     + (
                         f"   - Optional EdiZon Cheats installed for Build ID {cheats_bid} (all OFF by default).\n"
                         if cheats_bid else ""
@@ -1715,7 +1716,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <li>
           <strong>Step 3 — Launch &amp; Play!</strong><br>
           Start <strong>Persona 3 Reload</strong> from your Switch HOME menu! First boot loads the shader pack (~15–20 seconds).<br>
-          <span class="hint">Tip: Menus &amp; cutscenes hit 30 FPS at stock clocks. For a locked 30 FPS in heavy 3D areas, set <code>sys-clk</code> handheld to GPU 614–768 MHz and RAM 1600 MHz.</span>
+          <span class="hint"><strong>Overclocking required (<code>sys-clk</code>):</strong><br>
+          • <strong>Handheld (on battery):</strong> CPU <code>1224 MHz</code>, GPU <code>614 MHz</code> (Mariko/OLED/Lite; V1 Erista: <code>460 MHz</code> on battery or <code>614 MHz</code> charging), MEM <code>1600 MHz</code>.<br>
+          • <strong>Charging / Docked:</strong> CPU <code>1581 MHz</code>, GPU <code>614 MHz</code> (locked 30 FPS) or <code>768 MHz</code> (near-native 720p), MEM <code>1600 MHz</code>.</span>
         </li>
       </ol>
 

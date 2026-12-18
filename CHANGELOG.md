@@ -13,8 +13,14 @@ Major **OOM fix, GPU performance boost, and crisp 720p TAAU visual quality upgra
 2. Double-click **`Start-P3R-Wizard.sh`** (Linux / SteamOS) or **`Start-P3R-Wizard-Windows-WSL.bat`** (Windows with WSL2).
 3. Follow the 4 visual steps in your browser — reuse your existing shader work folder so the ~32,246 base shaders are skipped while the wizard builds the fast Switch 1 TAAU shader override (`shaders.fix.pack`), `pakchunk6-Sage.pak`, `game.ini`, `Persona 3 Reload.nsp`, and Build-ID-matched EdiZon cheats in minutes.
 
+### Recommended Overclock (`sys-clk` — Overclocking Required)
+
+- **Handheld (on battery):** CPU `1224 MHz`, GPU `614 MHz` *(Mariko / OLED / Lite; older V1 Erista: `460 MHz` on battery or `614 MHz` while charging)*, MEM `1600 MHz`.
+- **Charging / Docked:** CPU `1581 MHz`, GPU `614 MHz` *(locked 30 FPS)* or `768 MHz` *(keeps dynamic resolution pinned near native 720p)*, MEM `1600 MHz`.
+
 ### Fixed
 
+- **Setup Wizard shader rebuild on upgrades (`games/p3r/tools/p3r_wizard.py`)**: passes `--fix-pack` when an existing `shaders.pack` is reused so `shaders.fix.pack` is built quickly without rewriting the full pack, and accepts `o2n_shbuild.py` exit status `1` when a valid pack and `summary.txt` are produced despite P3R's 39 unsupported stock compute shaders.
 - **Long-session OOM crash across area transitions (`games/p3r/profile.ini`)**: lowered `lazy_heap_mib` from `9728` to `2816` (`GetInfo(21) ~3,110 MiB`, UE4 budget `~2,788 MiB`). Reporting `10 GiB` previously prevented UE4 from ever calling `nn::os::FreeMemoryPages` (`svcUnmapPhysicalMemory`) or firing `gc.LowMemory.MemoryThresholdMB=512`, trapping freed CPU and GPU pages until Switch 1 hit `0x10801`.
 - **Texture streaming and virtual texture memory hoarding (`games/p3r/tools/build_s1_config_pak.py`)**: switched to a fixed `550 MiB` texture streaming pool (`r.Streaming.PoolSize=550`, `r.Streaming.UseFixedPoolSize=1`, `r.Streaming.Boost=1.0`, `r.Streaming.HiddenPrimitiveScale=0.5`) and enabled reduced-memory virtual textures (`r.VirtualTextureReducedMemory=1`, `r.VT.PoolSizeScale=0.35` across Groups `0..2`), actively evicting old-area mips while keeping `TEXTUREGROUP_UI` and `TEXTUREGROUP_Pixels2D` crisp at `2048px` (`TMGS_NoMipmaps`, `NumStreamedMips=0`).
 - **Finalized-pool keep-list overlap accounting (`src/runtime/nvn_dk.c`, `src/common/giveback.c`)**: prunes `g_o2n_gb_keep` entries overlapped by newly initialized live NVN pools so reclaim skips fewer stale runs and logs accurate dead-pool totals.
