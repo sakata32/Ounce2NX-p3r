@@ -91,12 +91,18 @@
 #define O2N_PACK_C2_SEP_SLOTS 128u
 #define O2N_PACK_C2_END 0x968u
 
-/* O2nPackC2Tex.kind: how the handle is made from bank 2's word at tex
-   (the translator's texture handle types). */
-#define O2N_PACK_C2_ALONE 0u    /* that word */
-#define O2N_PACK_C2_SAMPLER 1u  /* ORed with the word at samp (a sampler handle) */
-#define O2N_PACK_C2_SAMP_ID 2u  /* ORed with the word at samp << 20 (a sampler ID) */
-#define O2N_PACK_C2_SAMP_IMM 3u /* ORed with samp << 20 (a constant sampler ID) */
+/* O2nPackC2Tex.kind: low nibble is how the handle is made from the word at
+   tex (the translator's texture handle types); high nibble flags extend it
+   to bank 16 (NVN UBO slot 13, used by UE4 SageNVN for bindless handles and
+   storage buffer descriptors). */
+#define O2N_PACK_C2_ALONE 0u     /* that word */
+#define O2N_PACK_C2_SAMPLER 1u   /* ORed with the word at samp (a sampler handle) */
+#define O2N_PACK_C2_SAMP_ID 2u   /* ORed with the word at samp << 20 (a sampler ID) */
+#define O2N_PACK_C2_SAMP_IMM 3u  /* ORed with samp << 20 (a constant sampler ID) */
+#define O2N_PACK_C2_KIND_MASK 0x0Fu
+#define O2N_PACK_C2_UBO13 0x10u  /* words live in NVN UBO slot 13 (bank 16), not bank 2 */
+#define O2N_PACK_C2_IMAGE 0x20u  /* bind as image instead of texture */
+#define O2N_PACK_C2_SSBO 0x40u   /* bind 16-byte {u64 addr, u64 size} from UBO 13 as SSBO */
 
 /* O2nPackHeader.gfx_scratch of a shader pack part: O2N_PACK_SCRATCH_SET |
    the most scratch per warp (per_warp_scratch_sz) any graphics module in

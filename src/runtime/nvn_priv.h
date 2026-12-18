@@ -828,9 +828,11 @@ typedef struct {
     uint8_t gdirty;
     /* Per deko3d graphics stage: its shader reads raw global memory, whose
        binding follows the raw tables (nvn_dk.c raw_stage), found with gready;
-       raw_seen: the tables' build those stages were last bound with. */
+       raw_seen / cs_raw_seen: the tables' build the graphics / compute stages
+       were last bound with. */
     uint8_t graw;
     uint32_t raw_seen;
+    uint32_t cs_raw_seen;
     /* Per deko3d graphics stage: its shader reads a storage buffer the game
        bound no address for (sbuf_missing bit 0: any of them). */
     uint8_t gsbuf_miss;

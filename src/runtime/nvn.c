@@ -3971,7 +3971,7 @@ static size_t nvnTextureBuilderGetStorageAlignment(const NvnTexBuilder *b)
  *
  * Only for what the game loads as asset data and nothing writes: 2D textures
  * with more than one level, one sample, packaged or block compressed, in a
- * pool that is not virtual, physical or compressible, and not render targets,
+ * pool that is not virtual or physical, and not render targets,
  * linear, display, video or (uncompressed) shader images; and only where that
  * memory can be given back with its data (o2n_nvn_may_drop: lazy memory, or
  * the game's own with own-memory reclaims), else nothing is gained; and once
@@ -4038,7 +4038,7 @@ static uint32_t tex_cut(const NvnTex *t, const DkImageLayout *full, uint64_t *sk
                      NVN_TEX_DISPLAY | NVN_TEX_VIDEO_DECODE)) ||
         ((t->flags & NVN_TEX_IMAGE) && !compressed) ||
         ((t->flags & NVN_TEX_MINIMAL_LAYOUT) && !t->has_layout) ||
-        (p->flags & (NVN_POOL_VIRTUAL | NVN_POOL_PHYSICAL | NVN_POOL_COMPRESSIBLE))) {
+        (p->flags & (NVN_POOL_VIRTUAL | NVN_POOL_PHYSICAL))) {
         return 0;
     }
     bool cpu = !(p->flags & NVN_POOL_CPU_NO_ACCESS);
@@ -5558,7 +5558,8 @@ static bool shader_key(const NvnShaderData *sd, uint64_t *key, uint64_t *c1, uin
            pages may be given back after this) and gives back the code if
            its entry kept the CPU address (a[4]). */
         NvnCall c = {.op = NC_SHADER_SEEN,
-                     .a = {(uint64_t)(uintptr_t)code, ncode, c1a, k, may_go}};
+                     .a = {(uint64_t)(uintptr_t)code, ncode, c1a, k, may_go},
+                     .p = {ctl}};
         rpc(&c);
         if (may_go) {
             code_pool_prekey(cpu, ctl);

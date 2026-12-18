@@ -149,7 +149,7 @@ NVN2_STAGE_INDEX = {"vs": 0, "hs": 1, "ds": 2, "gs": 3, "ps": 4}
 NVN2_STAGE_BANK = 25
 PRECISE = re.compile(r"\bprecise\s+")
 HOIST_OFF = "QueryHostConditionalHoist"  # the step the second version is built without
-TXQ_NAME = re.compile(r"textureSize\((\w+_t_tcb_([0-9A-Fa-f]+))")
+TXQ_NAME = re.compile(r"textureSize\((\w+_t_(?:tcb|cb16)_([0-9A-Fa-f]+))")
 KEY = re.compile(r"[0-9a-f]{16}")
 
 # NVN format -> the translator's TextureFormat (src/common/nvn_fmt.c has the
@@ -820,6 +820,8 @@ def make_jobs(opts, rows, keys):
         return f.read(nctl)
 
     def gs_fields(job, ctl):
+        if job["stage"] == "gs" and len(ctl) > 0x58 and ctl[0x58] == 4:
+            job["gs_input"] = "triangles"
         if job["stage"] == "gs" and len(ctl) > 0x5a and ctl[0x5a]:
             job["gs_viewport_relative"] = True
         else:
@@ -1252,6 +1254,202 @@ def layer_clamps(opts, jobs):
     return changed
 
 
+# --- bindless compute cb0_40000000 rewrite -------------------------------------
+
+CB0_DECL = re.compile(
+    r"^layout \(binding = (\d+)(?:, \w+)?\) uniform (\w+) (\w+cb0_40000000\w*)\[(\d+)\];\n", re.M)
+CB0_MIN31 = re.compile(r"int\(min\((.+), 31u\)\)")
+CB0_TEMP = re.compile(r"int\((temp_\d+)\)")
+
+
+def _extract_bracket(s, open_pos):
+    depth, i = 1, open_pos + 1
+    while i < len(s) and depth > 0:
+        if s[i] == "[":
+            depth += 1
+        elif s[i] == "]":
+            depth -= 1
+        i += 1
+    return s[open_pos + 1:i - 1], i
+
+
+def _unclamp_cb0_idx(expr, temp_vars):
+    m = CB0_MIN31.fullmatch(expr)
+    if m:
+        return m.group(1)
+    m = CB0_TEMP.fullmatch(expr)
+    if m:
+        temp_vars.add(m.group(1))
+        return "uint(%s)" % m.group(1)
+    return None
+
+
+def _has_bindless_imageload_zw(src):
+    """True if any imageLoad on a cb0_40000000 array reads .z/.w (or unswizzled
+    vec4): uam's Mesa TGSI front end swizzles bindless uvec2 handles as .xyxy,
+    which truncates SULD.P.B to RG (mask 0x3) and aliases .z/.w to .x/.y."""
+    pos = 0
+    while True:
+        idx = src.find("imageLoad(", pos)
+        if idx < 0:
+            return False
+        arg_start = idx + 10
+        depth, i = 1, arg_start
+        while i < len(src) and depth > 0:
+            if src[i] == "(":
+                depth += 1
+            elif src[i] == ")":
+                depth -= 1
+            i += 1
+        first_arg = src[arg_start:i - 1].split(",", 1)[0]
+        if "cb0_40000000" in first_arg:
+            m = re.match(r"\.([xyzw]+)", src[i:])
+            if not m or "z" in m.group(1) or "w" in m.group(1):
+                return True
+        pos = i
+
+
+def rewrite_bindless_cb0_source(src, meta):
+    """Rewrites translator fallback cb0_40000000[32] buffer-texture and image
+    arrays (BindlessElimination non-pooled path) to GL_ARB_bindless_texture
+    uvec2 handles, unclamping the 31u slot limit and compacting any displaced
+    real texture/image bindings in both GLSL and metadata. Returns (src, meta,
+    changed) or None if an unexpected expression pattern is encountered."""
+    cb0_vars = {m.group(3): m.group(2) for m in CB0_DECL.finditer(src)}
+    if not cb0_vars:
+        return src, meta, False
+    if _has_bindless_imageload_zw(src):
+        return None
+    meta = json.loads(json.dumps(meta))
+    src = CB0_DECL.sub("", src)
+    if "GL_ARB_bindless_texture" not in src:
+        anchor = "#extension GL_ARB_gpu_shader_int64 : enable\n"
+        if anchor in src:
+            src = src.replace(anchor, anchor + "#extension GL_ARB_bindless_texture : require\n", 1)
+        else:
+            src = src.replace("#version 450 core\n",
+                              "#version 450 core\n#extension GL_ARB_bindless_texture : require\n", 1)
+
+    temp_vars = set()
+    needle = "samplerBuffer(cp_tb_cb0_40000000["
+    if needle in src:
+        out, pos = [], 0
+        while True:
+            idx = src.find(needle, pos)
+            if idx < 0:
+                out.append(src[pos:])
+                break
+            out.append(src[pos:idx])
+            b1 = src.find("[", idx)
+            e1, p1 = _extract_bracket(src, b1)
+            if src[p1:p1 + 19] != ", cp_s_cb0_40000000":
+                return None
+            b2 = src.find("[", p1)
+            e2, p2 = _extract_bracket(src, b2)
+            if p2 >= len(src) or src[p2] != ")":
+                return None
+            t_expr = _unclamp_cb0_idx(e1, temp_vars)
+            s_expr = _unclamp_cb0_idx(e2, temp_vars)
+            if t_expr is None or s_expr is None:
+                return None
+            out.append("samplerBuffer(uvec2((uint(%s) & 0xFFFFFu) | ((uint(%s) & 0xFFFu) << 20), 0u))" % (
+                t_expr, s_expr))
+            pos = p2 + 1
+        src = "".join(out)
+
+    img_vars = {k: v for k, v in cb0_vars.items() if v not in ("textureBuffer", "sampler")}
+    if img_vars:
+        pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(img_vars, key=len, reverse=True)) + r")\[")
+        out, pos = [], 0
+        while True:
+            m = pat.search(src, pos)
+            if not m:
+                out.append(src[pos:])
+                break
+            out.append(src[pos:m.start()])
+            gtype = img_vars[m.group(1)]
+            expr, p_end = _extract_bracket(src, m.end() - 1)
+            i_expr = _unclamp_cb0_idx(expr, temp_vars)
+            if i_expr is None:
+                return None
+            out.append("%s(uvec2(uint(%s) & 0xFFFFFu, 0u))" % (gtype, i_expr))
+            pos = p_end
+        src = "".join(out)
+
+    for tv in temp_vars:
+        src = re.sub(r"(\b" + re.escape(tv) + r" = min\([^\n;]+), 31u\);", r"\1, 0xFFFFFu);", src)
+
+    if "cb0_40000000" in src:
+        return None
+
+    new_tex, tex_remap, tb = [], {}, 0
+    for t in meta.get("textures", []):
+        if t.get("cbuf_slot") == 0 and t.get("handle") == 0x40000000 and t.get("array", 1) < 4096:
+            continue
+        if t.get("array", 1) >= 4096:
+            new_tex.append(t)
+            continue
+        tex_remap[t["binding"]] = tb
+        t["binding"] = tb
+        tb += max(1, t.get("array", 1))
+        new_tex.append(t)
+    meta["textures"] = new_tex
+
+    new_img, img_remap, ib = [], {}, 0
+    for im in meta.get("images", []):
+        if im.get("cbuf_slot") == 0 and im.get("handle") == 0x40000000:
+            continue
+        img_remap[im["binding"]] = ib
+        im["binding"] = ib
+        ib += 1
+        new_img.append(im)
+    meta["images"] = new_img
+
+    if tex_remap:
+        src = re.sub(
+            r"layout \(binding = (\d+)\) uniform ((?:[iu]?sampler\w+)\b)",
+            lambda m: "layout (binding = %d) uniform %s" % (tex_remap[int(m.group(1))], m.group(2))
+            if int(m.group(1)) in tex_remap else m.group(0), src)
+    if img_remap:
+        src = re.sub(
+            r"layout \(binding = (\d+)([^)]*)\) uniform ((?:[iu]?image\w+)\b)",
+            lambda m: "layout (binding = %d%s) uniform %s" % (img_remap[int(m.group(1))], m.group(2), m.group(3))
+            if int(m.group(1)) in img_remap else m.group(0), src)
+    return src, meta, True
+
+
+def rewrite_bindless_cb0(opts, jobs):
+    """Applies rewrite_bindless_cb0_source to compute shaders in jobs whose
+    GLSL declares cb0_40000000[32] fallback arrays. Idempotent."""
+    gd = os.path.join(opts.work, "glsl")
+    rewritten = 0
+    for j in jobs:
+        if j["stage"] != "cs":
+            continue
+        k = j["key"]
+        data = read_glsl(opts, k)
+        if not data or b"cb0_40000000" not in data:
+            continue
+        mp = os.path.join(gd, k + ".json")
+        meta = read_json(mp)
+        if not isinstance(meta, dict):
+            continue
+        res = rewrite_bindless_cb0_source(data.decode(errors="replace"), meta)
+        if res is None or not res[2]:
+            continue
+        new_src, new_meta, _ = res
+        tmp_gz = glsl_gz(opts, k) + ".tmp"
+        with open(tmp_gz, "wb") as f:
+            f.write(gzip.compress(new_src.encode(), 6, mtime=0))
+        os.replace(tmp_gz, glsl_gz(opts, k))
+        tmp_js = mp + ".tmp"
+        with open(tmp_js, "w") as f:
+            json.dump(new_meta, f, indent=2)
+        os.replace(tmp_js, mp)
+        rewritten += 1
+    return rewritten
+
+
 # --- compiling -------------------------------------------------------------------------
 
 def read_json(path):
@@ -1564,6 +1762,7 @@ def txq_retry(opts, jobs, comp, fails, rounds=4):
         if not todo:
             break
         translate(opts, todo, fails)
+        rewrite_bindless_cb0(opts, [j for j in todo if j["key"] not in fails])
         save_jobs(opts, jobs)
         ok = [j for j in todo if j["key"] not in fails]
         compile_all(opts, comp, ok)
@@ -1789,6 +1988,10 @@ def main():
         translate(opts, clamped, fails)
         redo.update(j["key"] for j in clamped)
         save_jobs(opts, jobs)
+    cb0_rewritten = rewrite_bindless_cb0(opts, [j for j in jobs if j["key"] not in fails])
+    if cb0_rewritten:
+        print("o2n_shbuild: %d compute shader(s) rewritten from cb0_40000000[32] to "
+              "GL_ARB_bindless_texture" % cb0_rewritten, flush=True)
     comp = {}
     compile_all(opts, comp, [j for j in jobs if j["key"] not in fails])
     retried = txq_retry(opts, jobs, comp, fails) | sbuf_retry(opts, jobs, comp, fails)

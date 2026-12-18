@@ -29,8 +29,8 @@ typedef struct {
     uint64_t create_thread; /* nn::os::CreateThread, 6 arguments */
     uint64_t start_thread;
     uint64_t set_thread_name;
-    uint64_t buf_set_data, buf_set_range, buf_data, buf_capacity, buf_nvn_sync;
-    uint64_t md_set_i32, md_set_rect, md_find_i32;
+    uint64_t buf_set_data, buf_set_range, buf_data, buf_size, buf_capacity, buf_nvn_sync;
+    uint64_t md_set_i32, md_set_rect, md_find_i32, md_find_buf;
 } O2nMovieSdk;
 
 typedef O2nHookSym O2nMovieSym; /* fields of O2nMovieSdk */

@@ -47,8 +47,10 @@ FRONT_LDFLAGS := -Wl,--wrap=__libnx_exception_entry -Wl,--wrap=nvioctlChannel_Ki
 # *_fsh.glsl fragment, *_gsh.glsl geometry, *_csh.glsl compute): the
 # graphics self-test's own shaders.
 SHADERS     := ../src/runtime/shaders
-# libvpx's decoder subset, built below as a static library of its own.
-FRONT_LIBS  := -lo2nvpx -ldeko3d -lm
+# libvpx's decoder subset (built below as a static library of its own) and
+# portlibs libavcodec / libavutil for H.264 video decoding (--gc-sections in
+# switch.specs keeps only ff_h264_decoder and its dependencies).
+FRONT_LIBS  := -lo2nvpx -lavcodec -lavutil -ldeko3d -lm
 else
 $(error FRONT must be game; the settings app is scripts/build-settings.sh)
 endif

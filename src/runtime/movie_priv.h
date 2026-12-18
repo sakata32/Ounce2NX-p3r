@@ -23,6 +23,8 @@
 #define MV_MAX_DEC 4
 /* An input buffer: a VP9 1080p packet is far smaller (nxnative's bound). */
 #define MV_INCAP (4u << 20)
+/* Codec-specific data (csd-0 / csd-1 from Configure, e.g. H.264 SPS/PPS). */
+#define MV_CSD_MAX 1024u
 
 #define MV_TYPE_AVC 1
 #define MV_TYPE_VP8 2
@@ -48,6 +50,8 @@ typedef struct {
     void **evc;  /* the client's DecoderEvents: read at signal time */
     void *ev[4]; /* the entries that were events at registration */
     int32_t w, h; /* picture size, fixed by the first packet (lk) */
+    uint8_t csd[MV_CSD_MAX];
+    uint32_t csd_len; /* codec config from Configure (csd-0 / csd-1) (lk) */
     bool fmt_sent; /* (lk) */
     O2nMvCore c;   /* (lk) */
     uint8_t *in[O2N_MV_NIN];

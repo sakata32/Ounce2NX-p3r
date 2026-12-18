@@ -187,6 +187,15 @@ static void cleanup(void)
             O2N_ERR("cleanup: unmap patch area: 0x%x", rc);
             g_b.heap = false;
         }
+        if (g_b.lay.patch_pre_size) {
+            rc = svcUnmapProcessCodeMemory(self, g_b.dst - g_b.lay.patch_pre_size,
+                                           g_b.src + g_b.lay.patch_pre_src,
+                                           g_b.lay.patch_pre_size);
+            if (R_FAILED(rc)) {
+                O2N_ERR("cleanup: unmap pre-patch area: 0x%x", rc);
+                g_b.heap = false;
+            }
+        }
         g_b.code_mapped = false;
     }
     if (g_b.heap) {
@@ -272,6 +281,12 @@ static uint32_t drop_prewritten(O2nPatch *use, uint32_t n)
     return k;
 }
 
+static O2nRewriteTarget *patch_target_for(const O2nModuleLayout *ml, O2nRewriteTarget *t_pre,
+                                          O2nRewriteTarget *t_post)
+{
+    return (ml && ml->use_pre && g_b.lay.patch_pre_size) ? t_pre : t_post;
+}
+
 /* The module g names, and its image in *img, when g's place lies in its text;
    NULL with err set if not. */
 static const O2nModuleLayout *hook_place(const char *what, const O2nPatch *g, uint8_t **img,
@@ -297,14 +312,15 @@ static const O2nModuleLayout *hook_place(const char *what, const O2nPatch *g, ui
 }
 
 static int install_at_entry(const char *what, const O2nPatch *g, uint32_t index, uint64_t target,
-                            bool probe, const O2nGameInfo *gi, O2nRewriteTarget *t, char *err,
-                            size_t errsz)
+                            bool probe, const O2nGameInfo *gi, O2nRewriteTarget *t_pre,
+                            O2nRewriteTarget *t_post, char *err, size_t errsz)
 {
     uint8_t *img;
     const O2nModuleLayout *ml = hook_place(what, g, &img, err, errsz);
     if (!ml) {
         return -1;
     }
+    O2nRewriteTarget *t = patch_target_for(ml, t_pre, t_post);
     uint64_t text = ml->hdr.seg[0].size;
     uint32_t have = o2n_rd32(img + g->offset);
     if (have != g->old_word) {
@@ -334,13 +350,15 @@ static int install_at_entry(const char *what, const O2nPatch *g, uint32_t index,
 
 /* Hooks the function of the game's heap library at g (o2n/heapfree.h): what
    the game's heaps free is given back once lazy memory runs (commit_boot.c). */
-static int install_heap_free(const O2nPatch *g, O2nRewriteTarget *t, char *err, size_t errsz)
+static int install_heap_free(const O2nPatch *g, O2nRewriteTarget *t_pre, O2nRewriteTarget *t_post,
+                             char *err, size_t errsz)
 {
     uint8_t *img;
     const O2nModuleLayout *ml = hook_place("heap_free", g, &img, err, errsz);
     if (!ml) {
         return -1;
     }
+    O2nRewriteTarget *t = patch_target_for(ml, t_pre, t_post);
     uint32_t have = o2n_rd32(img + g->offset);
     if (have != g->old_word) {
         o2n_snprintf(err, errsz, "heap_free %s+0x%x: the word there is 0x%08x, not 0x%08x",
@@ -364,7 +382,8 @@ static int install_heap_free(const O2nPatch *g, O2nRewriteTarget *t, char *err, 
    must never mix the SDK's decoder with the runtime's. Returns the number
    installed, 0 when the game has no movie decoder (or not all of it), -1
    with err set when a patch failed. */
-static int install_movie(O2nRewriteTarget *t, char *err, size_t errsz)
+static int install_movie(O2nRewriteTarget *t_pre, O2nRewriteTarget *t_post, char *err,
+                         size_t errsz)
 {
     uint32_t found = 0;
     const char *missing = NULL;
@@ -423,6 +442,7 @@ static int install_movie(O2nRewriteTarget *t, char *err, size_t errsz)
     int total = 0;
     for (uint32_t m = 0; m < g_b.lay.count; m++) {
         const O2nModuleLayout *ml = &g_b.lay.mod[m];
+        O2nRewriteTarget *t = patch_target_for(ml, t_pre, t_post);
         int n = o2n_hook_install((uint8_t *)(uintptr_t)(g_b.src + ml->offset), ml->size,
                                  &ml->hdr, g_b.dst + ml->offset, t, g_o2n_movie_hooks,
                                  g_o2n_movie_hook_count, hooked, err, errsz);
@@ -504,7 +524,8 @@ static bool vdec_complete(bool log)
 /* The nn::codec video decoder's hooks: all of them or none (vdec_complete).
    Returns the number installed, 0 when not installed, -1 with err set when
    a patch failed. */
-static int install_vdec(O2nRewriteTarget *t, char *err, size_t errsz)
+static int install_vdec(O2nRewriteTarget *t_pre, O2nRewriteTarget *t_post, char *err,
+                        size_t errsz)
 {
     if (!vdec_complete(true)) {
         return 0;
@@ -526,6 +547,7 @@ static int install_vdec(O2nRewriteTarget *t, char *err, size_t errsz)
     int total = 0;
     for (uint32_t m = 0; m < g_b.lay.count; m++) {
         const O2nModuleLayout *ml = &g_b.lay.mod[m];
+        O2nRewriteTarget *t = patch_target_for(ml, t_pre, t_post);
         int n = o2n_hook_install((uint8_t *)(uintptr_t)(g_b.src + ml->offset), ml->size,
                                  &ml->hdr, g_b.dst + ml->offset, t, g_o2n_vdec_hooks,
                                  g_o2n_vdec_hook_count, hooked, err, errsz);
@@ -1894,7 +1916,6 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     g_b.opt.scale_ticks = np->switch2;
     g_b.opt.gate_entry = (uint64_t)(uintptr_t)&o2n_svc_trampoline;
     g_b.opt.spin_entry = gi->spin_sleep ? (uint64_t)(uintptr_t)&o2n_spin_entry : 0;
-    uint64_t patch_words = 0;
     /* The heap library's function (o2n/heapfree.h), by its code as the game
        has it: how many times it was found, and where last. */
     const bool look = gi->memory == O2N_MEMORY_LAZY && !gi->has_heap_free && !gi->heap_free_off;
@@ -1939,17 +1960,18 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
             FAIL("%s: %u instruction(s) the rewriter cannot translate; first %08x at text+0x%x",
                  ml->name, st.unsupported, st.first_unsupported_insn, st.first_unsupported_off);
         }
-        patch_words += st.patch_words;
+        ml->patch_words = st.patch_words;
         o2n_logfile_pump();
     }
-    patch_words += o2n_hook_reserve_words(g_o2n_gfx_hook_count);
-    patch_words += o2n_hook_reserve_words(g_o2n_movie_hook_count);
-    patch_words += o2n_hook_reserve_words(g_o2n_vdec_hook_count);
-    patch_words += o2n_hook_reserve_words(O2N_GAME_LOG_MAX);
-    patch_words += o2n_probe_reserve_words(O2N_PROBE_SLOTS);
-    patch_words += o2n_hook_reserve_words(1); /* memset (o2n/zerofill.h) */
-    patch_words += o2n_hook_wrap_reserve_words(1); /* heap_free (o2n/heapfree.h) */
-    patch_words += o2n_hook_reserve_words(1); /* StandardAllocator::Free (o2n/freedrop.h) */
+    uint64_t hook_words = 0;
+    hook_words += o2n_hook_reserve_words(g_o2n_gfx_hook_count);
+    hook_words += o2n_hook_reserve_words(g_o2n_movie_hook_count);
+    hook_words += o2n_hook_reserve_words(g_o2n_vdec_hook_count);
+    hook_words += o2n_hook_reserve_words(O2N_GAME_LOG_MAX);
+    hook_words += o2n_probe_reserve_words(O2N_PROBE_SLOTS);
+    hook_words += o2n_hook_reserve_words(1); /* memset (o2n/zerofill.h) */
+    hook_words += o2n_hook_wrap_reserve_words(1); /* heap_free (o2n/heapfree.h) */
+    hook_words += o2n_hook_reserve_words(1); /* StandardAllocator::Free (o2n/freedrop.h) */
     /* The profile's code cave (o2n/patch.h), for every patch of module
        "cave" whether its option is on or not, and 16-byte alignment. */
     const uint32_t cave_bytes = o2n_cave_need(&gi->code, gi->patch, gi->patch_count);
@@ -1957,8 +1979,8 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         FAIL("%s: the patches and code lines of module cave need 0x%x bytes; at most 0x%x",
              O2N_GAME_INFO_NAME, cave_bytes, O2N_PATCH_CAVE_MAX);
     }
-    patch_words += cave_bytes ? cave_bytes / 4 + 4 : 0;
-    o2n_layout_finish(&g_b.lay, patch_words);
+    uint64_t cave_words = cave_bytes ? cave_bytes / 4 + 4 : 0;
+    o2n_layout_finish_split(&g_b.lay, hook_words, cave_words);
     g_b.stack_size = O2N_ALIGN_UP(np->main_stack_size ? np->main_stack_size : 0x100000, 0x1000);
     g_b.stack_src = g_b.src + g_b.lay.total_size;
     uint64_t need = O2N_ALIGN_UP(g_b.lay.total_size + g_b.stack_size, O2N_HEAP_ALIGN);
@@ -1989,9 +2011,10 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                      (unsigned long)O2N_VIDEO_CAPTURE_BYTES);
         }
     }
-    O2N_INFO("arena 0x%lx bytes (patch area 0x%lx at +0x%lx), stack 0x%lx", (unsigned long)
-             g_b.lay.total_size, (unsigned long)g_b.lay.patch_size,
-             (unsigned long)g_b.lay.patch_offset, (unsigned long)g_b.stack_size);
+    O2N_INFO("arena 0x%lx bytes (patch area 0x%lx at +0x%lx, pre-patch 0x%lx), stack 0x%lx",
+             (unsigned long)g_b.lay.total_size, (unsigned long)g_b.lay.patch_size,
+             (unsigned long)g_b.lay.patch_offset, (unsigned long)g_b.lay.patch_pre_size,
+             (unsigned long)g_b.stack_size);
 
     /* 5. Rewrite and map. */
     uint32_t self_rc;
@@ -2005,20 +2028,27 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         char rerr[160] = "";
         u64 t0 = armGetSystemTick();
         virtmemLock();
-        g_b.dst = o2n_loader_find(g_b.lay.total_size, CODE_GUARD, 0, 0);
+        uint64_t arena_base = o2n_loader_find(g_b.lay.total_size, CODE_GUARD, 0, 0);
+        g_b.dst = arena_base ? arena_base + g_b.lay.patch_pre_size : 0;
         int wrc = g_b.dst ? 0 : -1;
-        O2nRewriteTarget t = {
+        O2nRewriteTarget t_post = {
             .patch = (uint32_t *)(uintptr_t)(g_b.src + g_b.lay.patch_offset),
             .patch_cap = g_b.lay.patch_size / 4,
             .patch_addr = g_b.dst + g_b.lay.patch_offset,
         };
+        O2nRewriteTarget t_pre = {
+            .patch = (uint32_t *)(uintptr_t)(g_b.src + g_b.lay.patch_pre_src),
+            .patch_cap = g_b.lay.patch_pre_size / 4,
+            .patch_addr = g_b.dst - g_b.lay.patch_pre_size,
+        };
         for (uint32_t m = 0; m < g_b.lay.count && wrc == 0; m++) {
             const O2nModuleLayout *ml = &g_b.lay.mod[m];
-            t.text = (uint32_t *)(uintptr_t)(g_b.src + ml->offset);
-            t.text_words = ml->hdr.seg[0].size / 4;
-            t.text_addr = g_b.dst + ml->offset;
+            O2nRewriteTarget *tp = patch_target_for(ml, &t_pre, &t_post);
+            tp->text = (uint32_t *)(uintptr_t)(g_b.src + ml->offset);
+            tp->text_words = ml->hdr.seg[0].size / 4;
+            tp->text_addr = g_b.dst + ml->offset;
             O2nRewriteStats st;
-            wrc = o2n_rewrite_apply(&t, &g_b.opt, &st, rerr, sizeof(rerr));
+            wrc = o2n_rewrite_apply(tp, &g_b.opt, &st, rerr, sizeof(rerr));
             if (wrc != 0) {
                 char tmp[160];
                 snprintf(tmp, sizeof(tmp), "%s: %s", ml->name, rerr);
@@ -2044,8 +2074,9 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         }
         for (uint32_t m = 0; m < g_b.lay.count && wrc == 0; m++) {
             const O2nModuleLayout *ml = &g_b.lay.mod[m];
+            O2nRewriteTarget *tp = patch_target_for(ml, &t_pre, &t_post);
             int n = o2n_hook_install((uint8_t *)(uintptr_t)(g_b.src + ml->offset), ml->size,
-                                     &ml->hdr, g_b.dst + ml->offset, &t, g_o2n_gfx_hooks,
+                                     &ml->hdr, g_b.dst + ml->offset, tp, g_o2n_gfx_hooks,
                                      g_o2n_gfx_hook_count, hooked, rerr, sizeof(rerr));
             if (n < 0) {
                 char tmp[160];
@@ -2084,7 +2115,8 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                     break;
                 }
                 char why[96];
-                if (!o2n_hook_install_at(img, ml->hdr.seg[0].size, g_b.dst + ml->offset, &t, off,
+                O2nRewriteTarget *tp = patch_target_for(ml, &t_pre, &t_post);
+                if (!o2n_hook_install_at(img, ml->hdr.seg[0].size, g_b.dst + ml->offset, tp, off,
                                          0, (uint64_t)(uintptr_t)o2n_memset_entry, why,
                                          sizeof(why))) {
                     o2n_snprintf(rerr, sizeof(rerr), "%s memset: %s", ml->name, why);
@@ -2120,7 +2152,8 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                 break;
             }
             char why[96];
-            if (!o2n_hook_install_at(img, ml->hdr.seg[0].size, g_b.dst + ml->offset, &t, off, 0,
+            O2nRewriteTarget *tp = patch_target_for(ml, &t_pre, &t_post);
+            if (!o2n_hook_install_at(img, ml->hdr.seg[0].size, g_b.dst + ml->offset, tp, off, 0,
                                      (uint64_t)(uintptr_t)o2n_free_entry, why, sizeof(why))) {
                 O2N_ERR("%s StandardAllocator::Free: %s; large blocks the game frees stay mapped",
                         ml->name, why);
@@ -2133,12 +2166,12 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         }
         /* The movie decoder (movie.c): all or nothing. */
         if (wrc == 0) {
-            movie_hooks = install_movie(&t, rerr, sizeof(rerr));
+            movie_hooks = install_movie(&t_pre, &t_post, rerr, sizeof(rerr));
             wrc = movie_hooks < 0 ? -1 : 0;
         }
         /* The nn::codec video decoder (vdec.c): all or nothing. */
         if (wrc == 0) {
-            vdec_hooks = vdec_on ? install_vdec(&t, rerr, sizeof(rerr)) : 0;
+            vdec_hooks = vdec_on ? install_vdec(&t_pre, &t_post, rerr, sizeof(rerr)) : 0;
             if (!vdec_on) {
                 vdec_complete(true);
             }
@@ -2153,21 +2186,21 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                 continue; /* ldr:ro installs it when the module loads */
             }
             wrc = install_at_entry("game_log", g, i, (uint64_t)(uintptr_t)o2n_game_log_entry,
-                                   false, gi, &t, rerr, sizeof(rerr));
+                                   false, gi, &t_pre, &t_post, rerr, sizeof(rerr));
             if (wrc == 0) {
                 O2N_INFO("game_log %s+0x%x: the game's debug print goes to the log (%s)",
                          g->module, g->offset, g->note[0] ? g->note : "no note");
             }
         }
         if (gi->has_heap_free && wrc == 0) {
-            wrc = install_heap_free(&gi->heap_free, &t, rerr, sizeof(rerr));
+            wrc = install_heap_free(&gi->heap_free, &t_pre, &t_post, rerr, sizeof(rerr));
         } else if (look && wrc == 0) {
             char why[160];
             if (frees != 1) {
                 O2N_INFO("heap_free: found the heap library's function %u times in the game's "
                          "code, not once; what the game's heaps free stays mapped",
                          frees);
-            } else if (install_heap_free(&free_at, &t, why, sizeof(why)) != 0) {
+            } else if (install_heap_free(&free_at, &t_pre, &t_post, why, sizeof(why)) != 0) {
                 O2N_ERR("%s; what the game's heaps free stays mapped", why);
             }
         }
@@ -2181,7 +2214,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                                : i == g_steps_slot ? "frame_steps"
                                                    : "probe";
             wrc = install_at_entry(what, g, i, (uint64_t)(uintptr_t)o2n_probe_entry, true, gi,
-                                   &t, rerr, sizeof(rerr));
+                                   &t_pre, &t_post, rerr, sizeof(rerr));
             if (wrc == 0) {
                 O2N_INFO("%s %s+0x%x: installed (%s)", what, g->module, g->offset,
                          g->note[0] ? g->note : "no note");
@@ -2219,24 +2252,26 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         uint32_t *cave = NULL;
         uint64_t cave_addr = 0;
         if (wrc == 0 && cave_bytes) {
-            t.patch_used = O2N_ALIGN_UP(t.patch_used, 4);
-            if (t.patch_used + cave_bytes / 4 > t.patch_cap) {
+            O2nRewriteTarget *tc = g_b.lay.patch_pre_size ? &t_pre : &t_post;
+            tc->patch_used = O2N_ALIGN_UP(tc->patch_used, 4);
+            if (tc->patch_used + cave_bytes / 4 > tc->patch_cap) {
                 o2n_snprintf(rerr, sizeof(rerr), "no room in the patch area for the cave (0x%x "
                              "bytes)", cave_bytes);
                 wrc = -1;
             } else {
-                cave = t.patch + t.patch_used;
-                cave_addr = t.patch_addr + t.patch_used * 4;
+                cave = tc->patch + tc->patch_used;
+                cave_addr = tc->patch_addr + tc->patch_used * 4;
                 g_b.cave = cave_addr;
                 g_b.cave_size = cave_bytes;
                 memset(cave, 0, cave_bytes);
-                O2N_INFO("patch cave: 0x%x bytes at patch+0x%lx", cave_bytes,
-                         (unsigned long)(t.patch_used * 4));
+                O2N_INFO("patch cave: 0x%x bytes at %s+0x%lx", cave_bytes,
+                         g_b.lay.patch_pre_size ? "patch-pre" : "patch",
+                         (unsigned long)(tc->patch_used * 4));
                 if (gi->code.count) {
                     O2N_INFO("patch cave: %u word(s) from code lines, %u branch(es)",
                              gi->code.count, gi->code.branch_count);
                 }
-                t.patch_used += cave_bytes / 4;
+                tc->patch_used += cave_bytes / 4;
             }
         }
         /* The log reaches the card at each step from here to the game's
@@ -2327,7 +2362,16 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
             }
         }
         if (wrc == 0) {
-            rc = svcMapProcessCodeMemory(self, g_b.dst, g_b.src, g_b.lay.total_size);
+            uint64_t main_map = g_b.lay.patch_offset + g_b.lay.patch_size;
+            rc = svcMapProcessCodeMemory(self, g_b.dst, g_b.src, main_map);
+            if (R_SUCCEEDED(rc) && g_b.lay.patch_pre_size) {
+                rc = svcMapProcessCodeMemory(self, g_b.dst - g_b.lay.patch_pre_size,
+                                             g_b.src + g_b.lay.patch_pre_src,
+                                             g_b.lay.patch_pre_size);
+                if (R_FAILED(rc)) {
+                    svcUnmapProcessCodeMemory(self, g_b.dst, g_b.src, main_map);
+                }
+            }
         }
         virtmemUnlock();
         if (!g_b.dst) {
@@ -2336,8 +2380,9 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         if (wrc != 0) {
             FAIL("rewrite: %s", rerr);
         }
-        O2N_INFO("rewrite done: %zu patch words used of %zu (rewrite+map %lu ms)", t.patch_used,
-                 t.patch_cap, (unsigned long)(armTicksToNs(armGetSystemTick() - t0) / 1000000));
+        O2N_INFO("rewrite done: post %zu/%zu words, pre %zu/%zu words (rewrite+map %lu ms)",
+                 t_post.patch_used, t_post.patch_cap, t_pre.patch_used, t_pre.patch_cap,
+                 (unsigned long)(armTicksToNs(armGetSystemTick() - t0) / 1000000));
         o2n_logfile_pump();
         if (R_FAILED(rc)) {
             FAIL("MapProcessCodeMemory(0x%lx, 0x%lx bytes): 0x%x", (unsigned long)g_b.dst,
@@ -2366,6 +2411,13 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                                        Perm_Rx);
     if (R_FAILED(rc)) {
         FAIL("permissions for the patch area: 0x%x", rc);
+    }
+    if (g_b.lay.patch_pre_size) {
+        rc = svcSetProcessMemoryPermission(self, g_b.dst - g_b.lay.patch_pre_size,
+                                           g_b.lay.patch_pre_size, Perm_Rx);
+        if (R_FAILED(rc)) {
+            FAIL("permissions for the pre-patch area: 0x%x", rc);
+        }
     }
 
     virtmemLock();
@@ -2861,6 +2913,12 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     hid[2].start = o2n_heap_base();
     hid[2].end = hid[2].start + O2N_LAUNCHER_HEAP + g_b.extra;
     g_o2n_gate.hidden_count = 3;
+    if (g_b.lay.patch_pre_size) {
+        o2n_strlcpy(hid[3].name, "patch-pre", sizeof(hid[3].name));
+        hid[3].start = g_b.dst - g_b.lay.patch_pre_size;
+        hid[3].end = g_b.dst;
+        g_o2n_gate.hidden_count = 4;
+    }
     g_o2n_gate.cave_start = g_b.cave;
     g_o2n_gate.cave_end = g_b.cave + g_b.cave_size;
     g_o2n_gate.heap_base = o2n_heap_base();

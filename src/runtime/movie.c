@@ -36,11 +36,13 @@ typedef void (*FnSignal)(void *ev);
 typedef void (*FnSetData)(void *buf, void *data, size_t cap);
 typedef void (*FnSetRange)(void *buf, int off, int size);
 typedef void *(*FnData)(const void *buf);
+typedef size_t (*FnSize)(const void *buf);
 typedef size_t (*FnCap)(const void *buf);
 typedef void *(*FnSync)(const void *buf);
 typedef void (*FnSetI32)(void *md, const char *k, int v);
 typedef void (*FnSetRect)(void *md, const char *k, int l, int t, int r, int b);
 typedef bool (*FnFindI32)(const void *md, const char *k, int *v);
+typedef bool (*FnFindBuf)(const void *md, const char *k, void **buf);
 typedef uint32_t (*FnCreate)(void *tt, void (*fn)(void *), void *arg, void *stack, size_t size,
                              int prio);
 typedef void (*FnStart)(void *tt);
@@ -299,11 +301,11 @@ static void hk_ctor(void **self, int type, int fmt, int mode, int prio)
     self[1] = NULL;
     static const char *const k_type[] = {"?", "H.264", "VP8", "VP9", "AAC", "Vorbis"};
     const char *tn = type >= 0 && type <= 5 ? k_type[type] : "?";
-    bool video = type == MV_TYPE_VP8 || type == MV_TYPE_VP9;
+    bool video = type == MV_TYPE_AVC || type == MV_TYPE_VP8 || type == MV_TYPE_VP9;
     bool ok_fmt = fmt == MV_FMT_NV12 || (fmt == MV_FMT_ABGR && mode == MV_MODE_TEX);
     if (!video || !ok_fmt) {
         O2N_ERR("movie: decoder %p: type %d (%s), output format %d, mode %d is not implemented "
-                "(VP8 / VP9 to NV12, or to RGBA in texture mode, are); every method fails",
+                "(H.264 / VP8 / VP9 to NV12, or to RGBA in texture mode, are); every method fails",
                 (void *)self, type, tn, fmt, mode);
         return;
     }
@@ -401,6 +403,29 @@ static void hk_dtor(void **self)
 
 /* --- configuration and control ------------------------------------------------------- */
 
+static void csd_append(uint8_t *dst, uint32_t *len, const uint8_t *src, size_t n, bool avc)
+{
+    if (!src || !n) {
+        return;
+    }
+    /* Raw Annex-B SPS/PPS without start code (rare, e.g. 0x67.. / 0x68..):
+       prepend 4-byte start code; leave avcC (0x01) and Annex-B (0x00) as-is. */
+    bool need_sc = avc && src[0] != 0x00 && src[0] != 0x01 &&
+                   ((src[0] & 0x1f) == 7 || (src[0] & 0x1f) == 8);
+    size_t extra = need_sc ? 4u : 0u;
+    if (*len + extra + n > MV_CSD_MAX) {
+        return;
+    }
+    if (need_sc) {
+        dst[(*len)++] = 0;
+        dst[(*len)++] = 0;
+        dst[(*len)++] = 0;
+        dst[(*len)++] = 1;
+    }
+    memcpy(dst + *len, src, n);
+    *len += (uint32_t)n;
+}
+
 static uint32_t hk_configure(void **self, void *md)
 {
     O2nMovieDec *d = dec_of(self);
@@ -408,18 +433,44 @@ static uint32_t hk_configure(void **self, void *md)
         return O2N_MV_NO_IMPL;
     }
     int w = 0, h = 0;
+    uint8_t csd[MV_CSD_MAX];
+    uint32_t csd_len = 0;
     if (md) {
         SDK(FnFindI32, md_find_i32)(md, "width", &w);
         SDK(FnFindI32, md_find_i32)(md, "height", &h);
+        if (g_o2n_movie.sdk.md_find_buf && g_o2n_movie.sdk.buf_data && g_o2n_movie.sdk.buf_size) {
+            static const char *const k_csd[2] = {"csd-0", "csd-1"};
+            for (int i = 0; i < 2; i++) {
+                void *buf = NULL;
+                if (SDK(FnFindBuf, md_find_buf)(md, k_csd[i], &buf) && buf) {
+                    const uint8_t *p = SDK(FnData, buf_data)(buf);
+                    size_t sz = SDK(FnSize, buf_size)(buf);
+                    if (p && sz > 0 && sz <= MV_CSD_MAX && readable(p, sz)) {
+                        csd_append(csd, &csd_len, p, sz, d->type == MV_TYPE_AVC);
+                    }
+                }
+            }
+        }
     }
     o2n_spin_lock(&d->lk);
     if (w > 0 && h > 0 && !d->fmt_sent) {
         d->w = w;
         d->h = h;
     }
+    if (csd_len > 0) {
+        memcpy(d->csd, csd, csd_len);
+        d->csd_len = csd_len;
+    }
     o2n_spin_unlock(&d->lk);
     if (trace(d, C_CONFIGURE)) {
-        O2N_INFO("movie: decoder %u: Configure: width %d height %d", dec_index(d), w, h);
+        if (csd_len >= 4) {
+            O2N_INFO("movie: decoder %u: Configure: width %d height %d, csd %u bytes (%02x %02x "
+                     "%02x %02x)",
+                     dec_index(d), w, h, csd_len, csd[0], csd[1], csd[2], csd[3]);
+        } else {
+            O2N_INFO("movie: decoder %u: Configure: width %d height %d, csd %u bytes", dec_index(d),
+                     w, h, csd_len);
+        }
     }
     return 0;
 }
@@ -491,6 +542,7 @@ static uint32_t hk_reset(void **self)
     events_drop(d);
     o2n_spin_lock(&d->lk);
     d->fmt_sent = false;
+    d->csd_len = 0;
     o2n_spin_unlock(&d->lk);
     return 0;
 }
@@ -563,7 +615,7 @@ static uint32_t hk_send_input(void **self, int32_t i, int32_t off, int32_t size,
     o2n_spin_lock(&d->lk);
     bool in_range = i >= 0 && i < O2N_MV_NIN && off >= 0 && size > 0 &&
                     (uint64_t)(uint32_t)off + (uint32_t)size <= MV_INCAP;
-    if (!d->w && in_range) {
+    if (!d->w && in_range && d->type != MV_TYPE_AVC) {
         const uint8_t *p = d->in[i] + off;
         sized = d->type == MV_TYPE_VP9 ? o2n_vp9_frame_size(p, (size_t)size, &d->w, &d->h)
                                        : o2n_vp8_frame_size(p, (size_t)size, &d->w, &d->h);
@@ -945,11 +997,13 @@ const O2nMovieSym g_o2n_movie_syms[] = {
     SYM("_ZN5movie6Buffer18SetDataAndCapacityEPvm", buf_set_data, false, false),
     SYM("_ZN5movie6Buffer8SetRangeEii", buf_set_range, false, false),
     SYM("_ZNK5movie6Buffer4DataEv", buf_data, false, false),
+    SYM("_ZNK5movie6Buffer4SizeEv", buf_size, false, true),
     SYM("_ZNK5movie6Buffer8CapacityEv", buf_capacity, false, false),
     SYM("_ZNK5movie6Buffer10GetNvnSyncEv", buf_nvn_sync, false, true),
     SYM("_ZN5movie9MediaData8SetInt32EPKci", md_set_i32, false, false),
     SYM("_ZN5movie9MediaData7SetRectEPKciiii", md_set_rect, false, false),
     SYM("_ZNK5movie9MediaData9FindInt32EPKcPi", md_find_i32, false, false),
+    SYM("_ZNK5movie9MediaData10FindBufferEPKcPPNS_6BufferE", md_find_buf, false, true),
 };
 
 const uint32_t g_o2n_movie_sym_count = O2N_ARRAY_SIZE(g_o2n_movie_syms);

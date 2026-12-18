@@ -98,16 +98,19 @@ PACK_SCRATCH_SET = 0x80000000  # O2N_PACK_SCRATCH_SET
 
 # Bank 2, the driver's texture handle tables (include/o2n/nvn_pack.h O2N_PACK_C2_*):
 # one handle word every 8 bytes up to C2_END. Records: {binding, kind, tex, samp}.
+# Bank 16 (NVN UBO slot 13, UE4 SageNVN) uses the same record with C2_UBO13 set.
 C2_BANK, C2_END = 2, 0x968
+UBO13_BANK, UBO13_END = 16, 0x1000
 C2_ALONE, C2_SAMP_IMM = 0, 3
+C2_UBO13, C2_IMAGE, C2_SSBO = 0x10, 0x20, 0x40
 POOL_ARRAY = 4096  # a texture or sampler array this long is the game's whole pool
 
 
 def c2_texture(t):
     """(kind, texture word byte offset, sampler word byte offset or ID) of a texture whose
-    handle is made from bank 2 words, or None. The translator's handle packs the two
-    word offsets and the handle type (its TextureHandle.PackOffsets), and cbuf_slot the
-    banks of the two words (PackSlots; below 0 both are the default bank, 2)."""
+    handle is made from bank 2 or bank 16 (NVN UBO slot 13) words, or None. The translator's
+    handle packs the two word offsets and the handle type (its TextureHandle.PackOffsets),
+    and cbuf_slot the banks of the two words (PackSlots; below 0 both are bank 2)."""
     cs, h = t.get("cbuf_slot", -1), t["handle"] & 0xFFFFFFFF
     o0, o1, kind = h & 0x3FFF, (h >> 14) & 0x3FFF, h >> 28
     if cs < 0:
@@ -115,15 +118,21 @@ def c2_texture(t):
     else:
         tb = cs & 0xFFFF
         sb = (cs >> 16) - 1 if cs >> 16 else tb
-    if tb != C2_BANK or kind > C2_SAMP_IMM or 4 * o0 + 4 > C2_END:
+    if tb == C2_BANK:
+        end, flag = C2_END, 0
+    elif tb == UBO13_BANK:
+        end, flag = UBO13_END, C2_UBO13
+    else:
+        return None
+    if kind > C2_SAMP_IMM or 4 * o0 + 4 > end:
         return None
     if kind == C2_ALONE:
-        return kind, 4 * o0, 0
+        return kind | flag, 4 * o0, 0
     if kind == C2_SAMP_IMM:
-        return kind, 4 * o0, o1
-    if sb != C2_BANK or 4 * o1 + 4 > C2_END:
+        return kind | flag, 4 * o0, o1
+    if sb != tb or 4 * o1 + 4 > end:
         return None
-    return kind, 4 * o0, 4 * o1
+    return kind | flag, 4 * o0, 4 * o1
 
 
 def slot_of(handle, base, limit):
@@ -196,9 +205,19 @@ def entry(meta, dksh):
     """(pack entry, bindless textures/images skipped, other bindings dropped)."""
     st = DK_STAGE[meta["stage"]]
     cb, dropped_cb = buffers(meta.get("cbufs", []))
-    sb, dropped_sb = storage(meta["stage"], meta.get("sbufs", []))
+    raw_sbufs = meta.get("sbufs", [])
+    u13_sbufs = [b for b in raw_sbufs
+                 if b.get("cb_slot") == UBO13_BANK and 0 <= b.get("binding", -1) < MAX_BUF
+                 and 0 <= 4 * b.get("cb_offset", -1) and 4 * b.get("cb_offset", -1) + 16 <= UBO13_END]
+    std_sbufs = [b for b in raw_sbufs if b not in u13_sbufs]
+    sb, dropped_sb = storage(meta["stage"], std_sbufs)
     dropped = dropped_cb + dropped_sb
     tx, im, c2, skipped = [], [], [], 0
+    for b in u13_sbufs:
+        if len(c2) < MAX_TEX:
+            c2.append((b["binding"], C2_UBO13 | C2_SSBO, 4 * b["cb_offset"], 0))
+        else:
+            dropped += 1
     for t in meta.get("textures", []):
         if t.get("array", 1) >= POOL_ARRAY:
             continue
@@ -211,10 +230,11 @@ def entry(meta, dksh):
                 continue
             rec = c2_texture(t)
             n = max(1, t.get("array", 1))
-            if rec and (n == 1 or rec[0] == C2_ALONE):
+            if rec and (n == 1 or (rec[0] & 0xF) == C2_ALONE):
                 kind, to, so = rec
+                end = UBO13_END if (kind & C2_UBO13) else C2_END
                 for i in range(n):
-                    if t["binding"] + i < MAX_TEX and to + 8 * i + 4 <= C2_END:
+                    if t["binding"] + i < MAX_TEX and to + 8 * i + 4 <= end and len(c2) < MAX_TEX:
                         c2.append((t["binding"] + i, kind, to + 8 * i, so))
                     else:
                         dropped += 1
@@ -233,6 +253,13 @@ def entry(meta, dksh):
         bound = t.get("cbuf_slot", -1) < 0
         s = slot_of(t["handle"], 0x120, MAX_IMG) if bound else None
         if s is None or t["binding"] >= MAX_IMG:
+            cs, h = t.get("cbuf_slot", -1), t["handle"] & 0xFFFFFFFF
+            o0, ikind = h & 0x3FFF, h >> 28
+            if (not bound and (cs & 0xFFFF) == UBO13_BANK and ikind == C2_ALONE
+                    and 4 * o0 + 4 <= UBO13_END and t["binding"] < MAX_IMG
+                    and len(c2) < MAX_TEX):
+                c2.append((t["binding"], C2_ALONE | C2_UBO13 | C2_IMAGE, 4 * o0, 0))
+                continue
             if bound:
                 dropped += 1
             else:
