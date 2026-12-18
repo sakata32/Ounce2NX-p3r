@@ -1,0 +1,137 @@
+# Persona 3 Reload on Switch 1 (Ounce2NX `v0.1.6` Fork)
+
+Experimental Switch 1 support for **Persona 3 Reload** (Switch 2 update `262144` / `v1.03`, Unreal Engine 4.27 `SageNVN`), built on top of [Ounce2NX `v0.1.6`](https://github.com/traumzip/Ounce2NX).
+
+> **Legal / Clean-Room Notice:** This repository contains **no** copyrighted game files, **no** encryption keys (`prod.keys` or UE4 AES keys), **no** compiled shader packs, **no** `.pak`/`.nsp` files, and **no** game artwork. You must supply your own Switch 2 dump of the game and your own console keys, and build everything locally.
+
+---
+
+## What This Fork Adds on Top of Ounce2NX `v0.1.6`
+
+1. **GPUScene & Compute Runtime Fixes (`src/runtime/nvn_dk.c`, `nvn_priv.h`, `nvn.c`)**
+   - Includes `NVN_POOL_SHADER_CODE` (`0xe2`) memory pools in `raw_build()` so UE4's `FScatterCopyCS` can populate GPUScene `PrimitiveSceneData` (fixes invisible 3D static meshes).
+   - Populates the Compute UBO descriptor table (`0x210..0x30F`) in `c0_stage()` and pre-maps UBO 13 shader-pool pointers (`raw_premap_u13`).
+   - Fixes the `nvn_dk.c` zero-scratch check (`g_pack_scratch_said`), saving **24 MiB** of permanent GPU scratch on Queue 1 (`26 MiB -> 2 MiB`).
+   - Enables `texture_size` mip cutting (`tex_cut`) on `NVN_POOL_COMPRESSIBLE` pools with tight 64 KiB `NvnRange` blocks (leaving 1-level UI/portraits untouched) and enables hash-verified dead-pool reclaim (`fin_keep`) on finalized `0xe2` pools.
+2. **NEON H.264 Movie Decoder (`src/runtime/movie.c`, `movie_vpx.c`, `app/Makefile`)**
+   - Links devkitPro's `libavcodec` (`ff_h264_decoder` minimal single-codec registry, GPU-arena DPB frames with zero newlib heap overhead, zero-delay `FF_THREAD_SLICE`) so CriWare H.264 cutscenes play at 30 FPS and exit cleanly.
+3. **Shader Pipeline Fixes (`tools/shaders/o2n_shbuild.py`, `tools/host/o2n_shpack.py`)**
+   - Sets `"gs_input": "triangles"` for UE4 geometry shaders (`ctl[0x58] == 4`).
+   - Broadens `TXQ_NAME` (`cb16`) and rewrites `cb0_40000000[32]` texture/image fallback arrays to `GL_ARB_bindless_texture` (guarding 4-channel `.xyzw` bindless `imageLoad` shaders from Mesa's `.xyxy` TGSI bug), bringing compiled shader coverage to **32,246 / 32,285 (99.88%)** — including 100% of vertex, pixel, geometry, and GlobalShaderCache compute shaders.
+4. **Persona 3 Reload Profile & 14 Binary Patches (`games/p3r/`)**
+   - `01-address-region.ini`: caps UE4's default virtual address region `62 GiB -> 48 GiB` to fit Switch 1's alias space.
+   - `10-render-size.ini`: switches hardcoded `1920x1080` display/swapchain & 4 kernel RTs to native Switch 1 `1280x720`.
+   - `20-shadow-preset.ini`: skips the Switch 2 30fps High-preset CVar override block (`main+0x0b314d4`) so Switch 1 shadow/AO/translucency INI overrides take effect while keeping the native 30fps cap.
+5. **Clean-Room Helper Scripts (`games/p3r/tools/`)**
+   - `extract_ue4_shaders.py`: scans already-unpacked UE4 files (`GlobalShaderCache-SF_GLSL_SAGE.bin` + unpacked IoStore bundles) for `LSLGS` NVN2 shaders into Ounce2NX's `shaders.tsv` layout.
+   - `build_s1_config_pak.py`: applies Switch 1 UE4 CVar/scalability overrides onto your unpacked stock INIs and packs `pakchunk6-Sage.pak`.
+   - `gen_edizon_cheats.py`: auto-detects your compiled `o2n-game.nso` Build ID and `g_b` offsets from `o2n-game.elf` to generate a matching Atmosphère/EdiZon cheat file (`12` cheats / `27` entries) + default-OFF `toggles.txt`.
+
+---
+
+## Requirements
+
+- Modded Switch 1 running Atmosphère (tested on HOS `21.2.0` / Atmosphère `1.11.1`)
+- Your own Switch 2 dump of **Persona 3 Reload** (`v1.03` / update `262144`: `exefs/` and `romfs/`)
+- Your Switch console's `prod.keys`
+- Linux (or WSL2) with Ounce2NX's build dependencies (`devkitA64`, `libnx`, `deko3d`, `switch-ffmpeg` / `libavcodec`, `o2n-uam` `072606bc`, `o2n_xlate`)
+- Upstream UE4 archive tools: [`repak`](https://github.com/trumank/repak) (for `.pak`) and [`retoc`](https://github.com/trumank/retoc) (for `.utoc`/`.ucas` IoStore bundles), plus `openssl`
+
+---
+
+## Step-by-Step Build & Setup
+
+### 1. Build the Runtime, Shader Tools, and Wrapper NSP
+
+```bash
+./scripts/bootstrap.sh
+source scripts/env.sh
+make shader-tools
+make -C app FRONT=game -j$(nproc)
+```
+
+Create `games/p3r/local.ini` (git-ignored) pointing to your dump (and optional 256×256 JPEG icon), then pack the title NSP and `game.ini`:
+
+```bash
+O2N_KEYS=/path/to/prod.keys python3 scripts/pack-game.py pack games/p3r
+python3 scripts/sdftp.py write-ini games/p3r -o build/games/p3r-game.ini
+```
+
+### 2. Extract and Compile Shaders Locally
+
+Unpack your dump's `GlobalShaderCache-SF_GLSL_SAGE.bin` (from `pakchunk0-Sage.pak` via `repak`) and your `.utoc`/`.ucas` shader bundles (via `retoc`) into a local working directory (e.g. `work/unpacked/`), then extract and build `shaders.pack`:
+
+```bash
+python3 games/p3r/tools/extract_ue4_shaders.py work/unpacked/ -o work/p3r-shaders-extract
+python3 tools/shaders/o2n_shbuild.py --profile games/p3r work/p3r-shaders-extract work/p3r-shaders-work
+python3 tools/host/o2n_shpack.py work/p3r-shaders-work/work work/p3r-shaders-work/shaders.pack
+```
+
+*(32,246 / 32,285 shaders compile cleanly. The remaining 39 compute shaders are 8 unused Volumetric Cloud shaders disabled via `r.VolumetricCloud=0` and 31 minor Niagara GPU particle emitters that Ounce2NX safely skips without crashing.)*
+
+### 3. Build the Switch 1 Config Override (`pakchunk6-Sage.pak`)
+
+Unpack the 4 stock INI files from your dump's `pakchunk0-Sage.pak` via `repak`:
+- `Engine/Config/BaseScalability.ini`
+- `Engine/Platforms/Sage/Config/SageEngine.ini`
+- `xrd777/Platforms/Sage/Config/SageDeviceProfiles.ini`
+- `xrd777/Platforms/Sage/Config/SageEngine.ini`
+
+Apply the Switch 1 overrides and pack `pakchunk6-Sage.pak` using your own key:
+
+```bash
+python3 games/p3r/tools/build_s1_config_pak.py \
+  --base-inis work/stock-inis \
+  --out-dir work/s1-inis \
+  --out-pak work/pakchunk6-Sage.pak \
+  --repak /path/to/repak \
+  --aes-key <YOUR_64_HEX_CHAR_KEY>
+```
+
+### 4. Copy Files to the Switch SD Card
+
+Place files under `sdmc:/switch/ounce2nx/games/p3r/`:
+
+```text
+sdmc:/switch/ounce2nx/games/p3r/
+├── game.ini                          # build/games/p3r-game.ini
+├── settings.ini                      # e.g. log_level = info / overlay = off
+├── shaders.pack                      # built in Step 2
+└── updates/262144/
+    ├── exefs/                        # from your dump
+    └── romfs/
+        ├── __chunks                  # edit `0,1,2,3,4,5` -> `0,1,2,3,4,5,6`
+        └── xrd777/Content/Paks/
+            ├── ...                   # from your dump (split >=4 GiB files as .o2n-parts for FAT32)
+            └── pakchunk6-Sage.pak    # built in Step 3
+```
+
+> **Important:** Make sure `updates/262144/romfs/__chunks` contains `0,1,2,3,4,5,6` (without `6`, UE4 will ignore `pakchunk6-Sage.pak`).
+
+Install `build/games/Persona 3 Reload.nsp` using your NSP installer (e.g. DBI).
+
+### 5. Recommended Clocks
+
+- `profile.ini` requests `performance_profile = 0x92220007` (`1020 / 460.8 / 1600 MHz` handheld).
+- Menus and cutscenes hit **30 FPS** at stock clocks; heavy 3D areas benefit from `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) for a locked 30 FPS.
+
+---
+
+## Optional: Generating Atmosphère / EdiZon Cheats
+
+Because `dmnt:cht` targets your compiled `o2n-game.nso` Build ID, run the generator after building `o2n-game.nso`:
+
+```bash
+python3 games/p3r/tools/gen_edizon_cheats.py \
+  --nso build/o2n-game.nso \
+  --elf build/o2n-game.elf \
+  -o build/cheats
+```
+
+Copy both generated files (`<BUILD_ID>.txt` and `toggles.txt`) to:
+
+```text
+sdmc:/atmosphere/contents/0100537DBA0B4000/cheats/
+```
+
+Open EdiZon Overlay (Tesla) or Breeze **after** launching the game to attach and toggle cheats (12 cheats included: Infinite HP/SP party-only, 1-Hit Kill enemies-only, Max Money, Money/EXP 2x/4x/8x, No Item Consumption, Max Social Stats, Max Theurgy, 100% Crit party-only, Free Compendium, 100% Shuffle Time).
