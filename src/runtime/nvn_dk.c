@@ -17107,13 +17107,16 @@ static void rw_count(uint64_t ticks, uint64_t recs)
    gpu_bind_cache is active and no conservative guard applies, defer an empty
    OP_RENDER_TARGETS bind; if the immediately following record is another
    eligible OP_RENDER_TARGETS, drop the redundant empty unbind and emit the
-   real bind directly (preserving rs->rt_written and gpu_target_barrier). Any
-   intervening non-RT record or command-list boundary flushes the pending empty
-   bind first so attachmentless rendering and barriers behave identically.
+   real bind directly (preserving rs->rt_written, gpu_target_barrier, and the
+   single tc_flush emitted by the immediately following OP_RENDER_TARGETS when
+   gpu_tiled_cache is on, avoiding back-to-back DkTiledCacheOp_Flush stalls
+   with zero draws between them). Any intervening non-RT record or command-list
+   boundary flushes the pending empty bind first so attachmentless rendering,
+   tiled-cache flushes, and barriers behave identically.
    The payload is copied by value because o2n_nvn_cmd_walk_win_inline may
    refill g_replay_win before the next record. */
 typedef struct {
-    bool enabled, tiled, capture, unshown, attachmentless, fold_live, gs_off;
+    bool enabled, capture, unshown, attachmentless, fold_live, gs_off;
 } O2nRtPolicy;
 
 typedef struct {
@@ -17131,8 +17134,8 @@ typedef struct {
 
 static inline bool o2n_rt_defer(O2nRtPolicy p, bool valid)
 {
-    return valid && p.enabled && !p.tiled && !p.capture && !p.unshown && !p.attachmentless &&
-           !p.fold_live && !p.gs_off;
+    return valid && p.enabled && !p.capture && !p.unshown && !p.attachmentless && !p.fold_live &&
+           !p.gs_off;
 }
 
 static __attribute__((noinline)) void replay_rt_flush(ReplayWalk *w)
@@ -17161,7 +17164,6 @@ static inline __attribute__((always_inline)) bool replay_rt_step(ReplayWalk *w, 
     bool can = o2n_rt_defer(
         (O2nRtPolicy){
             .enabled = g_bind_cache,
-            .tiled = g_tc_on,
             .capture = (__atomic_load_n(&g_rx.bits, __ATOMIC_RELAXED) & ~RX_FR) || g_cs.armed,
             .unshown = rs->unshown,
             .attachmentless = rs->attachmentless,
