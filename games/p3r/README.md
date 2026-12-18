@@ -30,34 +30,38 @@ If you just want to play the game on your Switch 1 without typing terminal comma
    - **Step 3 — Build:** Click **Start Build**! The wizard automatically unpacks configs & shaders, compiles all ~32,246 Switch 1 shaders (with live ETA and safe stop/resume), builds `pakchunk6-Sage.pak` + `__chunks` + `Persona 3 Reload.nsp`, and splits any `>= 4 GiB` files into FAT32-safe `.o2n-parts`.
    - **Step 4 — Install on Switch:** Copy the finished `SD_CARD_READY` folder to your Switch SD card root, install `sdmc:/switch/ounce2nx/install/Persona 3 Reload.nsp` with DBI, and launch!
 
-### Switch Clocks & Overclocking
-- **Overclocking is optional** (`overclocking = not_required` in `games/p3r/profile.ini`).
-- Menus and cutscenes hit **30 FPS** at stock handheld clocks; optional `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) or the Ounce2NX settings app's handheld performance profile helps keep heavy 3D areas locked at 30 FPS.
+### Switch Clocks, Overclocking & `Ounce2NX.nro` Options
+- **Overclocking is optional** (`overclocking = not_required`, `performance_profile = 0x92220007` = `1020 / 460.8 / 1600 MHz` handheld default in `games/p3r/profile.ini`).
+- With `gpu_target_barrier = off` and empty render-target deferral enabled, 3D gameplay gains substantial GPU headroom; optional `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) further smooths heavy 3D areas or the **Switch 2 (High)** preset.
+- Inside **`Ounce2NX.nro`**, Persona 3 Reload exposes two per-game graphics rows:
+  - **Graphics preset:** `Switch 1 (Balanced)` *(default, recommended)* or `Switch 2 (High)` *(restores Switch 2 High shadow/AO runtime overrides for docked / high-OC setups)*.
+  - **Anisotropic filtering:** `4x` *(default)*, `8x`, or `2x`.
 
 ---
 
 ## What This Fork Adds on Top of Ounce2NX `v0.1.6`
 
-1. **GPUScene, Compute, Performance & Stability Runtime Fixes (`src/runtime/nvn_dk.c`, `nvn_priv.h`, `nvn.c`, `src/common/spanset.c`)**
+1. **GPUScene, Compute, Performance & Stability Runtime Fixes (`src/runtime/nvn_dk.c`, `nvn_priv.h`, `nvn.c`, `src/common/giveback.c`, `spanset.c`)**
    - Includes `NVN_POOL_SHADER_CODE` (`0xe2`) memory pools in `raw_build()` so UE4's `FScatterCopyCS` can populate GPUScene `PrimitiveSceneData` (fixes invisible 3D static meshes).
    - Populates the Compute UBO descriptor table (`0x210..0x30F`) in `c0_stage()` and pre-maps UBO 13 shader-pool pointers (`raw_premap_u13`).
    - Fixes the `nvn_dk.c` zero-scratch check (`g_pack_scratch_said`), saving **24 MiB** of permanent GPU scratch on Queue 1 (`26 MiB -> 2 MiB`).
-   - Enables `texture_size` mip cutting (`tex_cut`) on `NVN_POOL_COMPRESSIBLE` pools with tight 64 KiB `NvnRange` blocks (leaving 1-level UI/portraits untouched) and enables hash-verified dead-pool reclaim (`fin_keep`) on finalized `0xe2` pools.
-   - Ports upstream NVN performance and stability improvements: finalized-pool stale texture descriptor placeholder (`#126`), compute constant ring aging (`#127`), O(1) bitmap texture slot allocator (`#128`), and expandable GPU span index + fast timestamp/event/UBO-13 GPU->CPU lookups (`#129`).
+   - Enables `texture_size` mip cutting (`tex_cut`) on `NVN_POOL_COMPRESSIBLE` pools with tight 64 KiB `NvnRange` blocks (leaving 1-level UI/portraits untouched) and enables hash-verified dead-pool reclaim (`fin_keep`) on finalized `0xe2` pools, pruning `g_o2n_gb_keep` runs overlapped by newly initialized live pools.
+   - Ports upstream NVN performance and stability improvements: deferred redundant empty render-target bindings (`#56`), finalized-pool stale texture descriptor placeholder (`#126`), compute constant ring aging (`#127`), O(1) bitmap texture slot allocator (`#128`), and expandable GPU span index + fast timestamp/event/UBO-13 GPU->CPU lookups (`#129`).
 2. **NEON H.264 Movie Decoder (`src/runtime/movie.c`, `movie_vpx.c`, `app/Makefile`)**
    - Links devkitPro's `libavcodec` (`ff_h264_decoder` minimal single-codec registry, GPU-arena DPB frames with zero newlib heap overhead, zero-delay `FF_THREAD_SLICE`) so CriWare H.264 cutscenes play at 30 FPS and exit cleanly.
 3. **Shader Pipeline & `uam` Fixes (`tools/shaders/o2n_shbuild.py`, `tools/host/o2n_shpack.py`, `tools/shaders/uam/`)**
    - Sets `"gs_input": "triangles"` for UE4 geometry shaders (`ctl[0x58] == 4`).
    - Broadens `TXQ_NAME` (`cb16`) and rewrites `cb0_40000000[32]` texture/image fallback arrays to `GL_ARB_bindless_texture` (guarding 4-channel `.xyzw` bindless `imageLoad` shaders from Mesa's `.xyxy` TGSI bug), bringing compiled shader coverage to **32,246 / 32,285 (99.88%)** — including 100% of vertex, pixel, geometry, and GlobalShaderCache compute shaders.
    - Ports `uam` bound `SUATOM` encoding (`#158`), fixing 9 live P3R bound `imageAtomic` lighting/reflection shaders (`5 CS + 4 PS`, including `FLightGridInjectionCS`).
-4. **Persona 3 Reload Profile & 14 Binary Patches (`games/p3r/`)**
+4. **Persona 3 Reload Profile, Memory/GPU Tuning & 14 Binary Patches (`games/p3r/`)**
+   - `profile.ini`: sets `lazy_heap_mib = 2816` (`GetInfo(21) ~3,110 MiB`, UE4 budget `~2,788 MiB`) to unlock UE4's native `svcUnmapPhysicalMemory` page eviction and `gc.LowMemory.MemoryThresholdMB=512` across long play sessions; sets `gpu_target_barrier = off` to eliminate 68–122 redundant full-GPU stalls/frame; pins `performance_profile = 0x92220007`.
    - `01-address-region.ini`: caps UE4's default virtual address region `62 GiB -> 48 GiB` to fit Switch 1's alias space.
    - `10-render-size.ini`: switches hardcoded `1920x1080` display/swapchain & 4 kernel RTs to native Switch 1 `1280x720`.
-   - `20-shadow-preset.ini`: skips the Switch 2 30fps High-preset CVar override block (`main+0x0b314d4`) so Switch 1 shadow/AO/translucency INI overrides take effect while keeping the native 30fps cap.
+   - `20-shadow-preset.ini`: exposes `Ounce2NX.nro` **Graphics preset** (`Switch 1 (Balanced)` default skipping `main+0x0b314d4` Switch 2 High CVar overrides while preserving the native 30fps cap, or `Switch 2 (High)`) and **Anisotropic filtering** (`4x` default / `8x` / `2x`).
 5. **Clean-Room Helper Tools (`games/p3r/tools/`)**
    - `p3r_wizard.py`: beginner-friendly local web Setup Wizard GUI (zero pip dependencies).
    - `extract_ue4_shaders.py`: scans already-unpacked UE4 files (`GlobalShaderCache-SF_GLSL_SAGE.bin` + unpacked IoStore chunks) for `LSLGS` NVN2 shaders into Ounce2NX's `parts/` + `shaders.tsv` layout.
-   - `build_s1_config_pak.py`: applies Switch 1 UE4 CVar/scalability overrides onto your unpacked stock INIs and packs `pakchunk6-Sage.pak`.
+   - `build_s1_config_pak.py`: applies coordinated Switch 1 OOM & visual-quality overrides onto your unpacked stock INIs (fixed `550 MiB` texture streaming pool + reduced-memory VT at `0.35` scale while keeping `2048px` unstreamed UI/logos crisp; restored TAA, hardware occlusion queries, filmic tonemapper/bloom/light shafts/auto-exposure/SSS/particles/DoF, 2-cascade `1024px` shadows with preshadow caching, half-res SSAO, trilinear filtering, and `1024px` normal/specular/lightmaps) and packs `pakchunk6-Sage.pak`.
    - `gen_edizon_cheats.py`: auto-detects your compiled `o2n-game.nso` Build ID and `g_b` offsets (from `o2n-game.elf` or release `o2n-game-offsets.json`) to generate a matching Atmosphère/EdiZon cheat file (`12` cheats / `27` entries) + default-OFF `toggles.txt`.
 
 ---

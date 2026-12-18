@@ -415,7 +415,34 @@ void o2n_gb_keep_remove(O2nGbKeep *k, const O2nGiveback *g, uint32_t i)
     for (uint32_t j = i + 1; j < k->n; j++) {
         k->e[j - 1] = k->e[j];
     }
-    k->n--;
+    __atomic_store_n(&k->n, k->n - 1, __ATOMIC_RELEASE);
+}
+
+uint64_t o2n_gb_keep_prune(O2nGbKeep *k, const O2nGiveback *g, uint64_t addr, uint64_t size)
+{
+    if (!k || !size || !k->n) {
+        return 0;
+    }
+    uint64_t hi = addr + size < addr ? UINT64_MAX : addr + size;
+    uint64_t pruned = 0;
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < k->n; i++) {
+        const O2nGbKept e = k->e[i];
+        if (e.addr < hi && addr < e.addr + e.size) {
+            keep_bits(k, g, e.addr, e.size, false);
+            k->bytes -= e.size;
+            pruned += e.size;
+        } else {
+            if (out != i) {
+                k->e[out] = e;
+            }
+            out++;
+        }
+    }
+    if (out != k->n) {
+        __atomic_store_n(&k->n, out, __ATOMIC_RELEASE);
+    }
+    return pruned;
 }
 
 uint64_t o2n_gb_keep(O2nGbKeep *k, const O2nGiveback *g, uint64_t addr, uint64_t size,
@@ -426,14 +453,7 @@ uint64_t o2n_gb_keep(O2nGbKeep *k, const O2nGiveback *g, uint64_t addr, uint64_t
         return 0;
     }
     uint64_t lo = g->base + (a << O2N_GB_SHIFT), hi = g->base + (b << O2N_GB_SHIFT);
-    for (uint32_t i = 0; i < k->n;) {
-        const O2nGbKept *e = &k->e[i];
-        if (e->addr < hi && lo < e->addr + e->size) {
-            o2n_gb_keep_remove(k, g, i);
-        } else {
-            i++;
-        }
-    }
+    (void)o2n_gb_keep_prune(k, g, lo, hi - lo);
     const uint64_t most = O2N_GB_KEEP_RUN >> O2N_GB_SHIFT;
     for (uint64_t i = a; i < b;) {
         if (bit(g, i)) {
@@ -449,7 +469,8 @@ uint64_t o2n_gb_keep(O2nGbKeep *k, const O2nGiveback *g, uint64_t addr, uint64_t
             o2n_gb_keep_remove(k, g, 0);
         }
         uint64_t at = g->base + (i << O2N_GB_SHIFT), bytes = (j - i) << O2N_GB_SHIFT;
-        k->e[k->n++] = (O2nGbKept){at, bytes, hash((const void *)(uintptr_t)at, (size_t)bytes)};
+        k->e[k->n] = (O2nGbKept){at, bytes, hash((const void *)(uintptr_t)at, (size_t)bytes)};
+        __atomic_store_n(&k->n, k->n + 1, __ATOMIC_RELEASE);
         keep_bits(k, g, at, bytes, true);
         k->bytes += bytes;
         kept += bytes;

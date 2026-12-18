@@ -912,8 +912,9 @@ typedef struct {
     uint32_t pass_gen;
     uint64_t rt_key, pass_key;
     /* The bound render targets and scissor 0, put back after a texture
-       clear (nvn_dk.c clear_texture). */
-    uint8_t have_rt, have_sc0;
+       clear (nvn_dk.c clear_texture). attachmentless: the GPU currently has no
+       colour or depth target bound (nvn_dk.c rt_bind, empty-RT deferral). */
+    uint8_t have_rt, have_sc0, attachmentless;
     RecRenderTargets last_rt;
     /* The gen of each of last_rt's textures when they were bound (0: the
        depth target, then the colour targets): the put-back after a texture

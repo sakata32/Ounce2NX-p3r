@@ -28,27 +28,123 @@ REQUIRED_FILES = [
 ]
 
 TEXTURE_LOD_GROUPS = [
-    "+TextureLODGroups=(Group=TEXTUREGROUP_World,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_WorldNormalMap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_WorldSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Character,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_CharacterNormalMap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_CharacterSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Weapon,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_WeaponNormalMap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_WeaponSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Vehicle,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_VehicleNormalMap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_VehicleSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Cinematic,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Effects,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=linear,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_EffectsNotFiltered,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Skybox,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Lightmap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,MipGenSettings=TMGS_SimpleAverage)",
-    "+TextureLODGroups=(Group=TEXTUREGROUP_Shadowmap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=point,NumStreamedMips=3,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_World,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_WorldNormalMap,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_WorldSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Character,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_CharacterNormalMap,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_CharacterSpecular,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Weapon,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_WeaponNormalMap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_WeaponSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Vehicle,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_VehicleNormalMap,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_VehicleSpecular,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Cinematic,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Effects,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=linear,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_EffectsNotFiltered,MinLODSize=1,MaxLODSize=512,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Skybox,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Lightmap,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,MipGenSettings=TMGS_SimpleAverage)",
+    "+TextureLODGroups=(Group=TEXTUREGROUP_Shadowmap,MinLODSize=1,MaxLODSize=1024,LODBias=0,MinMagFilter=aniso,MipFilter=linear,NumStreamedMips=3,MipGenSettings=TMGS_SimpleAverage)",
+    # Keep 2D/UI icons, portraits, and title logos crisp (never streamed or mip-downsampled).
     "+TextureLODGroups=(Group=TEXTUREGROUP_UI,MinLODSize=1,MaxLODSize=2048,LODBias=0,MinMagFilter=linear,MipFilter=point,NumStreamedMips=0,MipGenSettings=TMGS_NoMipmaps)",
     "+TextureLODGroups=(Group=TEXTUREGROUP_Pixels2D,MinLODSize=1,MaxLODSize=2048,LODBias=0,MinMagFilter=linear,MipFilter=point,NumStreamedMips=0,MipGenSettings=TMGS_NoMipmaps)",
 ]
+
+# Shared Switch 1 CVar definitions (single source of truth across BaseScalability,
+# SageEngine, and SageDeviceProfiles so no section contradicts another).
+SHADOW_CVARS = {
+    "r.Shadow.CSM.MaxCascades": "2",
+    "r.Shadow.MaxResolution": "1024",
+    "r.Shadow.MaxCSMResolution": "1024",
+    "r.DistanceFieldShadowing": "0",
+    "r.DistanceFieldAO": "0",
+    "r.VolumetricFog": "0",
+    "r.CapsuleShadows": "0",
+    "r.Shadow.WholeSceneShadowCacheMb": "16",
+    "r.Shadow.CachePreshadow": "1",
+    "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "2",
+}
+
+POSTPROCESS_CVARS = {
+    "r.MotionBlurQuality": "0",
+    "r.AmbientOcclusionLevels": "1",
+    "r.AmbientOcclusionMipLevelFactor": "1.0",
+    "r.AmbientOcclusionMaxQuality": "60",
+    "r.AmbientOcclusionRadiusScale": "1",
+    "r.DepthOfFieldQuality": "1",
+    "r.RenderTargetPoolMin": "0",
+    "r.EyeAdaptationQuality": "2",
+    "r.Upscale.Quality": "2",
+    "r.Tonemapper.Quality": "5",
+    "r.Tonemapper.GrainQuantization": "1",
+    "r.BloomQuality": "5",
+    "r.Filter.SizeScale": "0.8",
+    "r.LightShaftQuality": "1",
+    "r.LensFlareQuality": "0",
+}
+
+# Fixed 550 MiB streaming pool leaves ~250-300 MiB for active streamed mips on top
+# of ~250-300 MiB non-streaming UI/portraits, keeping UI crisp while evicting old areas.
+# r.MaxAnisotropy=8 lets Ounce2NX.nro's gpu_max_anisotropy option select 8x, 4x (default),
+# or 2x cleanly (gpu_max_anisotropy clamps downward).
+TEXTURE_STREAMING_CVARS = {
+    "r.Streaming.PoolSize": "550",
+    "r.Streaming.UseFixedPoolSize": "1",
+    "r.Streaming.PoolSizeForMeshes": "64",
+    "r.Streaming.LimitPoolSizeToVRAM": "0",
+    "r.Streaming.MipBias": "0",
+    "r.MipMapLODBias": "0",
+    "r.Streaming.Boost": "1.0",
+    "r.Streaming.FramesForFullUpdate": "1",
+    "r.Streaming.HiddenPrimitiveScale": "0.5",
+    "r.VirtualTextureReducedMemory": "1",
+    "r.VT.PoolSizeScale": "0.35",
+    "r.VT.PoolSizeScale.Group0": "0.35",
+    "r.VT.PoolSizeScale.Group1": "0.35",
+    "r.VT.PoolSizeScale.Group2": "0.35",
+    "r.MaxAnisotropy": "8",
+    "r.VT.MaxAnisotropy": "8",
+}
+
+EFFECTS_CVARS = {
+    "r.TranslucencyLightingVolumeDim": "32",
+    "r.SSR.Quality": "0",
+    "r.SceneColorFormat": "3",
+    "r.SSGI.Quality": "0",
+    "r.VolumetricCloud": "0",
+    "r.EmitterSpawnRateScale": "0.75",
+    "r.TranslucencyVolumeBlur": "1",
+    "r.SSS.Quality": "1",
+    "r.SSS.HalfRes": "1",
+    "r.ParticleLightQuality": "1",
+    "fx.Niagara.QualityLevel": "2",
+}
+
+DYNAMIC_RES_CVARS = {
+    "r.ScreenPercentage": "100",
+    "r.DynamicRes.OperationMode": "2",
+    "r.DynamicRes.MaxScreenPercentage": "100",
+    "r.DynamicRes.MinScreenPercentage": "75",
+    "r.DynamicRes.TargetedGPUHeadRoomPercentage": "10.0",
+}
+
+AA_OCCLUSION_CVARS = {
+    "r.DefaultFeature.AntiAliasing": "2",
+    "r.PostProcessAAQuality": "3",
+    "r.TemporalAA.Upsampling": "1",
+    "r.HZBOcclusion": "0",
+}
+
+MEMORY_MISC_CVARS = {
+    "fx.GPUSimulationTextureSizeX": "256",
+    "fx.GPUSimulationTextureSizeY": "256",
+    "r.DiscardUnusedQuality": "1",
+    "r.StaticMesh.StripDistanceFieldDataDuringLoad": "1",
+    "gc.LowMemory.MemoryThresholdMB": "512",
+    "gc.LowMemory.TimeBetweenPurgingPendingKillObjects": "5.0",
+    "gc.FlushStreamingOnGC": "1",
+}
 
 
 def read_crlf(path: str) -> str:
@@ -102,50 +198,29 @@ def edit_ini_sections(text: str, section_edits: dict) -> str:
     return "\n".join(out)
 
 
+def merge_cvars(*dicts: dict) -> dict:
+    """Merge disjoint CVar dicts, failing immediately if any key is duplicated."""
+    out = {}
+    for d in dicts:
+        for k, v in d.items():
+            assert k not in out, f"Duplicate CVar key in Switch 1 config: {k}"
+            out[k] = v
+    return out
+
+
 def patch_base_scalability(text: str) -> str:
     edits = {}
     for tier in ("0", "1", "2", "3", "Cine"):
-        edits[f"ShadowQuality@{tier}"] = {
-            "r.Shadow.CSM.MaxCascades": "1",
-            "r.Shadow.MaxResolution": "512",
-            "r.Shadow.MaxCSMResolution": "1024",
-            "r.DistanceFieldShadowing": "0",
-            "r.DistanceFieldAO": "0",
-            "r.VolumetricFog": "0",
-            "r.CapsuleShadows": "0",
-            "r.Shadow.WholeSceneShadowCacheMb": "16",
-            "r.Shadow.CachePreshadow": "0",
-            "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "2",
-        }
-        edits[f"PostProcessQuality@{tier}"] = {
-            "r.MotionBlurQuality": "0",
-            "r.AmbientOcclusionLevels": "0",
-            "r.DepthOfFieldQuality": "0",
-            "r.RenderTargetPoolMin": "0",
-            "r.EyeAdaptationQuality": "0",
-        }
-        tq = {
-            "r.Streaming.MipBias": "0",
-            "r.Streaming.Boost": "1.5",
-            "r.Streaming.LimitPoolSizeToVRAM": "0",
-            "r.Streaming.PoolSize": "1000",
-            "r.Streaming.UseFixedPoolSize": "0",
-            "r.Streaming.PoolSizeForMeshes": "64",
-            "r.VT.PoolSizeScale": "0.5",
-        }
+        edits[f"ShadowQuality@{tier}"] = dict(SHADOW_CVARS)
+        edits[f"PostProcessQuality@{tier}"] = dict(POSTPROCESS_CVARS)
+
+        tq = dict(TEXTURE_STREAMING_CVARS)
         if tier == "0":
             tq["r.Streaming.AmortizeCPUToGPUCopy"] = "0"
             tq["r.Streaming.MaxNumTexturesToStreamPerFrame"] = "0"
-            tq["r.MaxAnisotropy"] = "2"
         edits[f"TextureQuality@{tier}"] = tq
 
-        eq = {
-            "r.TranslucencyLightingVolumeDim": "32",
-            "r.SSR.Quality": "0",
-            "r.SceneColorFormat": "3",
-            "r.SSGI.Quality": "0",
-            "r.VolumetricCloud": "0",
-        }
+        eq = dict(EFFECTS_CVARS)
         if tier == "1":
             eq["r.DetailMode"] = "2"
             eq["r.MaterialQualityLevel"] = "1 ; High quality"
@@ -166,46 +241,52 @@ def patch_engine_sage_engine(text: str) -> str:
 
 
 def patch_game_sage_engine(text: str) -> str:
+    system_settings = merge_cvars(
+        {
+            "r.setres": "1280x720",
+            "r.Streaming.MaxTempMemoryAllowed": "32",
+            "r.DefaultFeature.AutoExposure": "True",
+        },
+        DYNAMIC_RES_CVARS,
+        TEXTURE_STREAMING_CVARS,
+        AA_OCCLUSION_CVARS,
+        POSTPROCESS_CVARS,
+        SHADOW_CVARS,
+        EFFECTS_CVARS,
+        MEMORY_MISC_CVARS,
+    )
+    console_vars = merge_cvars(
+        {"r.DefaultFeature.AutoExposure": "1"},
+        TEXTURE_STREAMING_CVARS,
+        AA_OCCLUSION_CVARS,
+        POSTPROCESS_CVARS,
+        SHADOW_CVARS,
+        EFFECTS_CVARS,
+        MEMORY_MISC_CVARS,
+    )
     text = edit_ini_sections(
         text,
         {
-            "SystemSettings": {
-                "r.setres": "1280x720",
-                "r.Streaming.MaxTempMemoryAllowed": "32",
-            },
-            "ConsoleVariables": {
-                "fx.GPUSimulationTextureSizeX": "256",
-                "fx.GPUSimulationTextureSizeY": "256",
-                "r.DiscardUnusedQuality": "1",
-                "r.StaticMesh.StripDistanceFieldDataDuringLoad": "1",
-                "r.VolumetricCloud": "0",
-                "r.VT.PoolSizeScale": "0.5",
-                "r.Shadow.CSM.MaxCascades": "1",
-                "r.Shadow.MaxResolution": "512",
-                "r.Shadow.MaxCSMResolution": "1024",
-                "r.Shadow.WholeSceneShadowCacheMb": "16",
-                "r.Shadow.CachePreshadow": "0",
-                "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "2",
-                "r.RenderTargetPoolMin": "0",
-            },
+            "SystemSettings": system_settings,
+            "ConsoleVariables": console_vars,
         },
     )
     append_block = """
 [/Script/Engine.RendererSettings]
-r.Streaming.PoolSize=1000
-r.DefaultFeature.AntiAliasing=1
-r.DefaultFeature.AutoExposure=False
+r.Streaming.PoolSize=550
+r.VirtualTextureReducedMemory=1
+r.DefaultFeature.AntiAliasing=2
+r.DefaultFeature.AutoExposure=True
 r.UsePreExposure=True
-r.EyeAdaptationQuality=0
+r.EyeAdaptationQuality=2
 r.DefaultFeature.MotionBlur=False
-r.AllowOcclusionQueries=False
 r.DiscardUnusedQuality=1
 fx.GPUSimulationTextureSizeX=256
 fx.GPUSimulationTextureSizeY=256
 r.StaticMesh.StripDistanceFieldDataDuringLoad=1
 
 [/Script/Engine.StreamingSettings]
-r.Streaming.PoolSize=1000
+r.Streaming.PoolSize=550
 
 [/Script/Engine.GarbageCollectionSettings]
 gc.TimeBetweenPurgingPendingKillObjects=15.000000
@@ -215,110 +296,36 @@ gc.FlushStreamingOnGC=1
 
 [SlateRenderer]
 GrayscaleFontAtlasSize=1024
-
-[SystemSettings]
-r.setres=1280x720
-r.ScreenPercentage=100
-r.DynamicRes.OperationMode=2
-r.DynamicRes.MaxScreenPercentage=100
-r.DynamicRes.MinScreenPercentage=75
-r.DynamicRes.TargetedGPUHeadRoomPercentage=10.0
-r.Streaming.PoolSize=1000
-r.Streaming.UseFixedPoolSize=0
-r.Streaming.PoolSizeForMeshes=64
-r.Streaming.LimitPoolSizeToVRAM=0
-r.Streaming.MipBias=0
-r.Streaming.Boost=1.5
-r.Streaming.FramesForFullUpdate=1
-r.Streaming.MaxTempMemoryAllowed=32
-r.MipMapLODBias=0
-r.RenderTargetPoolMin=0
-r.SceneColorFormat=3
-r.DefaultFeature.AntiAliasing=1
-r.PostProcessAAQuality=2
-r.DefaultFeature.AutoExposure=False
-r.EyeAdaptationQuality=0
-r.MotionBlurQuality=0
-r.HZBOcclusion=0
-r.AllowOcclusionQueries=0
-r.AmbientOcclusionLevels=0
-r.SSR.Quality=0
-r.CapsuleShadows=0
-r.VolumetricFog=0
-r.VolumetricCloud=0
-r.Shadow.CSM.MaxCascades=1
-r.Shadow.MaxResolution=512
-r.Shadow.MaxCSMResolution=1024
-r.Shadow.WholeSceneShadowCacheMb=16
-r.Shadow.CachePreshadow=0
-r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame=2
-r.TranslucencyLightingVolumeDim=32
-r.VT.PoolSizeScale=0.5
-gc.LowMemory.MemoryThresholdMB=512
-gc.LowMemory.TimeBetweenPurgingPendingKillObjects=5.0
-gc.FlushStreamingOnGC=1
 """
     return text.rstrip("\n") + "\n\n" + append_block.lstrip("\n")
 
 
 def patch_device_profiles(text: str) -> str:
-    sage_cvars = [
-        "+CVars=sg.TextureQuality=1",
-        "+CVars=r.Streaming.PoolSize=1000",
-        "+CVars=r.Streaming.UseFixedPoolSize=0",
-        "+CVars=r.Streaming.PoolSizeForMeshes=64",
-        "+CVars=r.Streaming.LimitPoolSizeToVRAM=0",
-        "+CVars=r.Streaming.MipBias=0",
-        "+CVars=r.Streaming.Boost=1.5",
-        "+CVars=r.Streaming.FramesForFullUpdate=1",
-        "+CVars=r.Streaming.MaxTempMemoryAllowed=32",
-        "+CVars=r.MipMapLODBias=0",
-        "+CVars=r.RenderTargetPoolMin=0",
-        "+CVars=r.SceneColorFormat=3",
-        "+CVars=r.DefaultFeature.AntiAliasing=1",
-        "+CVars=r.PostProcessAAQuality=2",
-        "+CVars=r.DefaultFeature.AutoExposure=0",
-        "+CVars=r.EyeAdaptationQuality=0",
-        "+CVars=r.MotionBlurQuality=0",
-        "+CVars=r.HZBOcclusion=0",
-        "+CVars=r.AllowOcclusionQueries=0",
-        "+CVars=r.CapsuleShadows=0",
-        "+CVars=r.VolumetricFog=0",
-        "+CVars=r.VolumetricCloud=0",
-        "+CVars=r.DynamicRes.OperationMode=2",
-        "+CVars=r.DynamicRes.TargetedGPUHeadRoomPercentage=10.0",
-        "+CVars=r.DynamicRes.MinScreenPercentage=75",
-        "+CVars=r.DynamicRes.MaxScreenPercentage=100",
-        "+CVars=r.ScreenPercentage=100",
-        "+CVars=r.TemporalAA.Upsampling=0",
-        "+CVars=sg.ShadowQuality=1",
-        "+CVars=r.ShadowQuality=3",
-        "+CVars=r.Shadow.CSM.MaxCascades=1",
-        "+CVars=r.Shadow.MaxResolution=512",
-        "+CVars=r.Shadow.MaxCSMResolution=1024",
-        "+CVars=r.Shadow.RadiusThreshold=0.01",
-        "+CVars=r.Shadow.DistanceScale=0.7",
-        "+CVars=r.Shadow.WholeSceneShadowCacheMb=16",
-        "+CVars=r.Shadow.CachePreshadow=0",
-        "+CVars=r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame=2",
-        "+CVars=sg.PostProcessQuality=0",
-        "+CVars=r.AmbientOcclusionLevels=0",
-        "+CVars=r.AmbientOcclusionRadiusScale=1",
-        "+CVars=r.DepthOfFieldQuality=0",
-        "+CVars=sg.EffectsQuality=1",
-        "+CVars=r.RefractionQuality=1",
-        "+CVars=r.SSR.Quality=0",
-        "+CVars=r.LensFlareQuality=0",
-        "+CVars=fx.GPUSimulationTextureSizeX=256",
-        "+CVars=fx.GPUSimulationTextureSizeY=256",
-        "+CVars=r.DiscardUnusedQuality=1",
-        "+CVars=r.StaticMesh.StripDistanceFieldDataDuringLoad=1",
-        "+CVars=r.VT.PoolSizeScale=0.5",
-        "+CVars=gc.LowMemory.MemoryThresholdMB=512",
-        "+CVars=gc.LowMemory.TimeBetweenPurgingPendingKillObjects=5.0",
-        "+CVars=gc.FlushStreamingOnGC=1",
-        "+CVars=sg.AntiAliasingQuality=1",
-    ]
+    # sg.PostProcessQuality=1 pulls PostProcessQuality@1's lightweight DoF settings
+    # (RingCount=3, no bokeh scatter); sg.AntiAliasingQuality=2 matches r.PostProcessAAQuality=3.
+    dp_cvars = merge_cvars(
+        {
+            "sg.TextureQuality": "1",
+            "sg.ShadowQuality": "1",
+            "sg.PostProcessQuality": "1",
+            "sg.EffectsQuality": "1",
+            "sg.AntiAliasingQuality": "2",
+            "r.Streaming.MaxTempMemoryAllowed": "32",
+            "r.DefaultFeature.AutoExposure": "1",
+            "r.ShadowQuality": "3",
+            "r.Shadow.RadiusThreshold": "0.01",
+            "r.Shadow.DistanceScale": "0.7",
+            "r.RefractionQuality": "1",
+        },
+        TEXTURE_STREAMING_CVARS,
+        DYNAMIC_RES_CVARS,
+        AA_OCCLUSION_CVARS,
+        SHADOW_CVARS,
+        POSTPROCESS_CVARS,
+        EFFECTS_CVARS,
+        MEMORY_MISC_CVARS,
+    )
+    sage_cvars = [f"+CVars={k}={v}" for k, v in dp_cvars.items()]
     # Replace the [Sage DeviceProfile] section cleanly and insert [/Script/Engine.TextureLODSettings] before it.
     lod_section = "[/Script/Engine.TextureLODSettings]\n" + "\n".join(TEXTURE_LOD_GROUPS) + "\n\n"
     sage_section = "[Sage DeviceProfile]\nDeviceType=Sage\n" + "\n".join(sage_cvars) + "\n" + "\n".join(TEXTURE_LOD_GROUPS) + "\n\n"

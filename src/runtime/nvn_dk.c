@@ -3410,6 +3410,8 @@ static bool gb_pool(const NvnPoolHost *h)
            h->size >= GB_MIN_POOL && !o2n_commit_inside(&g_o2n_commit, a);
 }
 
+static void keep_prune_pool(const NvnPoolHost *h);
+
 /* nvnMemoryPoolInitialize of such a pool (NC_POOL_BLOCK, a[1] = 2): gives
    back its all-zero chunks before anything maps them for the GPU. */
 static void gb_give_pool(uint32_t slot)
@@ -3419,6 +3421,7 @@ static void gb_give_pool(uint32_t slot)
         !gb_ready()) {
         return;
     }
+    keep_prune_pool(h);
     uint64_t t0 = armGetSystemTick();
     uint64_t got = o2n_gb_give(&g_o2n_gb, (uint64_t)(uintptr_t)h->cpu, h->size, &k_gb_ops);
     __atomic_store_n(&h->gb_bytes, got, __ATOMIC_RELEASE);
@@ -3679,6 +3682,25 @@ static void fin_keep(uint32_t slot)
         __atomic_add_fetch(&g_keep_noted, got, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_keep_pools, 1, __ATOMIC_RELAXED);
     }
+}
+
+/* A new live pool takes over [h->cpu, h->cpu + h->size): forget any runs
+   finalized pools left under it so g_o2n_gb_keep stays accurate and reclaims
+   do not scan live-pool runs. Service thread, after nvnMemoryPoolInitialize's
+   o2n_nvn_drop_check has already marked reused chunks. */
+static void keep_prune_pool(const NvnPoolHost *h)
+{
+    if (!g_gb_up || !h || !h->cpu || !h->size || (h->flags & NVN_POOL_VIRTUAL) ||
+        !__atomic_load_n(&g_o2n_gb_keep.n, __ATOMIC_RELAXED)) {
+        return;
+    }
+    uint64_t addr = (uint64_t)(uintptr_t)h->cpu;
+    if (!o2n_gb_kept_check(&g_o2n_gb_keep, &g_o2n_gb, addr, h->size)) {
+        return;
+    }
+    o2n_spin_lock(&g_keep_lock);
+    (void)o2n_gb_keep_prune(&g_o2n_gb_keep, &g_o2n_gb, addr, h->size);
+    o2n_spin_unlock(&g_keep_lock);
 }
 
 /* nvnMemoryPoolInitialize (game threads; atomics only). A pool made over
@@ -4492,6 +4514,7 @@ static NvnRange *range_get(uint32_t slot, uint64_t off, uint64_t size, bool tigh
         }
         h->nwin = n;
         __atomic_store_n(&h->win, w, __ATOMIC_RELEASE);
+        keep_prune_pool(h);
     }
     uint64_t w0 = off >> NVN_RANGE_SHIFT, w1 = (off + size - 1) >> NVN_RANGE_SHIFT;
     NvnRange *e = h->win[w0];
@@ -5592,6 +5615,7 @@ static uint32_t pool_block(uint32_t slot, bool destroy)
     if (h->state != 0) {
         return h->state == 1 ? 0 : k_fail;
     }
+    keep_prune_pool(h);
     if (h->flags & NVN_POOL_SHADER_CODE) {
         h->mb = NULL;
         h->gpu = NVN_SHADER_POOL_GPU(slot); /* nvn_priv.h */
@@ -7469,8 +7493,9 @@ static StageBinds g_bc[NVN_MAX_QUEUES][DkStage_MaxGraphics];
 static uint32_t g_bind_cache_mode;
 static bool g_bind_cache;
 /* Bind calls sent and bindings left out as unchanged, since the last
-   frame pacing summary. */
-static uint64_t g_bc_calls, g_bc_skipped;
+   frame pacing summary. g_rt_skipped: redundant empty render-target binds
+   deferred and overwritten by the next render-target bind. */
+static uint64_t g_bc_calls, g_bc_skipped, g_rt_skipped;
 /* Vertex attribute and stream states sent, and left out as repeats. */
 static uint64_t g_vs_sent, g_vs_repeats;
 
@@ -13492,6 +13517,7 @@ static void rt_bind(DkCmdBuf cb, NvnReplayState *rs, const RecRenderTargets *r,
                     const DkImageView *const *pc, uint32_t n, const DkImageView *dv)
 {
     dkCmdBufBindRenderTargets(cb, pc, n, dv);
+    rs->attachmentless = !n && !dv;
     uint8_t set = 0;
     for (uint32_t i = 0; r && i < n; i++) {
         uint32_t s = view_slice(&r->color[i]);
@@ -17030,6 +17056,109 @@ static void rw_count(uint64_t ticks, uint64_t recs)
     }
 }
 
+/* Empty render-target unbind deferral (traumzip/Ounce2NX PR #56).
+   Engines such as UE4 call SetRenderTargets(0, NULL, NULL) at the end of a
+   render pass immediately before binding the next pass's targets. When
+   gpu_bind_cache is active and no conservative guard applies, defer an empty
+   OP_RENDER_TARGETS bind; if the immediately following record is another
+   eligible OP_RENDER_TARGETS, drop the redundant empty unbind and emit the
+   real bind directly (preserving rs->rt_written and gpu_target_barrier). Any
+   intervening non-RT record or command-list boundary flushes the pending empty
+   bind first so attachmentless rendering and barriers behave identically.
+   The payload is copied by value because o2n_nvn_cmd_walk_win_inline may
+   refill g_replay_win before the next record. */
+typedef struct {
+    bool enabled, tiled, capture, unshown, attachmentless, fold_live, gs_off;
+} O2nRtPolicy;
+
+typedef struct {
+    bool has;
+    uint32_t size;
+    uintptr_t game_addr;
+    RecRenderTargets rec;
+} O2nPendingRt;
+
+typedef struct {
+    NvnQueueHost *q;
+    O2nPendingRt pending;
+    uint64_t skipped;
+} ReplayWalk;
+
+static inline bool o2n_rt_defer(O2nRtPolicy p, bool valid)
+{
+    return valid && p.enabled && !p.tiled && !p.capture && !p.unshown && !p.attachmentless &&
+           !p.fold_live && !p.gs_off;
+}
+
+static __attribute__((noinline)) void replay_rt_flush(ReplayWalk *w)
+{
+    if (!w->pending.has) {
+        return;
+    }
+    O2nPendingRt prev = w->pending;
+    w->pending.has = false;
+    intptr_t saved_delta = g_rec_delta;
+    g_rec_delta = (intptr_t)(prev.game_addr - (uintptr_t)&prev.rec);
+    replay_rec(w->q, OP_RENDER_TARGETS, &prev.rec, prev.size);
+    g_rec_delta = saved_delta;
+}
+
+static inline __attribute__((always_inline)) bool replay_rt_step(ReplayWalk *w, const void *pl,
+                                                                 uint32_t size)
+{
+    const RecRenderTargets *r = pl;
+    bool valid = size >= sizeof(*r);
+    bool empty = valid && r->ncolor == 0 && !r->depth.tex;
+    if (!empty && !w->pending.has) {
+        return false;
+    }
+    const NvnReplayState *rs = &w->q->rs;
+    bool can = o2n_rt_defer(
+        (O2nRtPolicy){
+            .enabled = g_bind_cache,
+            .tiled = g_tc_on,
+            .capture = (__atomic_load_n(&g_rx.bits, __ATOMIC_RELAXED) & ~RX_FR) || g_cs.armed,
+            .unshown = rs->unshown,
+            .attachmentless = rs->attachmentless,
+            .fold_live = rs->fold_live,
+            .gs_off = rs->gs_off,
+        },
+        valid);
+    if (!can) {
+        if (w->pending.has) {
+            replay_rt_flush(w);
+        }
+        return false;
+    }
+    if (empty) {
+        if (w->pending.has) {
+            w->skipped++;
+        }
+        w->pending.has = true;
+        w->pending.size = size;
+        w->pending.game_addr = (uintptr_t)pl + (uintptr_t)g_rec_delta;
+        memcpy(&w->pending.rec, r, sizeof(w->pending.rec));
+        return true;
+    }
+    w->pending.has = false;
+    w->skipped++;
+    return false;
+}
+
+static inline __attribute__((always_inline)) void replay_defer(void *ctx, uint32_t op,
+                                                               const void *pl, uint32_t size)
+{
+    ReplayWalk *w = ctx;
+    if (__builtin_expect(op == OP_RENDER_TARGETS, 0)) {
+        if (replay_rt_step(w, pl, size)) {
+            return;
+        }
+    } else if (__builtin_expect(w->pending.has, 0)) {
+        replay_rt_flush(w);
+    }
+    replay_rec(w->q, op, pl, size);
+}
+
 static __attribute__((always_inline)) inline void replay_walk(uint64_t handle, NvnQueueHost *q,
                                                               O2nNvnWalk *out)
 {
@@ -17043,8 +17172,13 @@ static __attribute__((always_inline)) inline void replay_walk(uint64_t handle, N
         return;
     }
     g_replay_win_busy = true;
-    o2n_nvn_cmd_walk_win_inline(handle, replay_rec, q, g_rw.mode ? g_replay_win : NULL,
+    ReplayWalk walk = {.q = q};
+    o2n_nvn_cmd_walk_win_inline(handle, replay_defer, &walk, g_rw.mode ? g_replay_win : NULL,
                                 REPLAY_WIN, &g_rec_delta, out);
+    if (walk.pending.has) {
+        replay_rt_flush(&walk);
+    }
+    g_rt_skipped += walk.skipped;
     g_replay_win_busy = false;
 }
 
@@ -20075,14 +20209,14 @@ static void fp_pass_log(uint64_t n)
              X10((g_co_open[0] + g_co_open[1] + g_co_open[2]) * 10 / n), X10(g_co_open[0] * 10 / n),
              X10(g_co_open[1] * 10 / n), X10(g_co_open[2] * 10 / n), X10(g_co_waited * 10 / n),
              X10(g_co_cs * 10 / n));
-    O2N_INFO("frame pacing: graphics bind calls %lu.%lu a frame, %lu.%lu bindings a frame left "
-             "out as unchanged; the bind cache was on in %lu of these %lu frames "
-             "(gpu_bind_cache %s)",
-             X10(g_bc_calls * 10 / n), X10(g_bc_skipped * 10 / n),
-             (unsigned long)g_fp.w.bc_frames, (unsigned long)n,
-             g_bind_cache_mode == O2N_BIND_CACHE_ON          ? "on"
-             : g_bind_cache_mode == O2N_BIND_CACHE_ALTERNATE ? "alternate"
-                                                             : "off");
+    O2N_INFO_LONG("frame pacing: graphics bind calls %lu.%lu a frame, %lu.%lu bindings a frame "
+                  "left out as unchanged, %lu.%lu empty render-target binds skipped; the bind "
+                  "cache was on in %lu of these %lu frames (gpu_bind_cache %s)",
+                  X10(g_bc_calls * 10 / n), X10(g_bc_skipped * 10 / n),
+                  X10(g_rt_skipped * 10 / n), (unsigned long)g_fp.w.bc_frames, (unsigned long)n,
+                  g_bind_cache_mode == O2N_BIND_CACHE_ON          ? "on"
+                  : g_bind_cache_mode == O2N_BIND_CACHE_ALTERNATE ? "alternate"
+                                                                  : "off");
     O2N_INFO("frame pacing: vertex attribute and stream states sent %lu.%lu a frame, %lu.%lu a "
              "frame left out as repeats",
              X10(g_vs_sent * 10 / n), X10(g_vs_repeats * 10 / n));
@@ -21416,7 +21550,7 @@ static void fp_window_log(void)
     }
     memset(g_co_open, 0, sizeof(g_co_open));
     g_co_waited = g_co_cs = 0;
-    g_bc_calls = g_bc_skipped = 0;
+    g_bc_calls = g_bc_skipped = g_rt_skipped = 0;
     g_vs_sent = g_vs_repeats = 0;
     if (g_bind_cache_mode == O2N_BIND_CACHE_ALTERNATE && ALT_FLIP()) {
         /* The bindings sent while it was off are not in the cache. */

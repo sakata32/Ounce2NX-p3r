@@ -3,6 +3,39 @@
 What each release fixes, adds, improves or removes. The release workflow puts
 a version's list into its release notes (`scripts/release-notes.sh`).
 
+## 0.1.6-p3r.3
+
+Major **OOM fix, GPU performance boost, and visual quality upgrade** for **Persona 3 Reload** on Switch 1 ([`sakata32/Ounce2NX-p3r`](https://github.com/sakata32/Ounce2NX-p3r)). Rebuild `Persona 3 Reload.nsp`, `game.ini`, and `pakchunk6-Sage.pak` (via the Setup Wizard or CLI — existing compiled shader packs do not need to be recompiled!).
+
+### Easy Start (Beginners — Recommended for Persona 3 Reload)
+
+1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the Assets below and extract it.
+2. Double-click **`Start-P3R-Wizard.sh`** (Linux / SteamOS) or **`Start-P3R-Wizard-Windows-WSL.bat`** (Windows with WSL2).
+3. Follow the 4 visual steps in your browser — reuse your existing shader work folder so shaders are skipped and the wizard rebuilds `pakchunk6-Sage.pak`, `game.ini`, `Persona 3 Reload.nsp`, and Build-ID-matched EdiZon cheats in minutes.
+
+### Fixed
+
+- **Long-session OOM crash across area transitions (`games/p3r/profile.ini`)**: lowered `lazy_heap_mib` from `9728` to `2816` (`GetInfo(21) ~3,110 MiB`, UE4 budget `~2,788 MiB`). Reporting `10 GiB` previously prevented UE4 from ever calling `nn::os::FreeMemoryPages` (`svcUnmapPhysicalMemory`) or firing `gc.LowMemory.MemoryThresholdMB=512`, trapping freed CPU and GPU pages until Switch 1 hit `0x10801`.
+- **Texture streaming and virtual texture memory hoarding (`games/p3r/tools/build_s1_config_pak.py`)**: switched to a fixed `550 MiB` texture streaming pool (`r.Streaming.PoolSize=550`, `r.Streaming.UseFixedPoolSize=1`, `r.Streaming.Boost=1.0`, `r.Streaming.HiddenPrimitiveScale=0.5`) and enabled reduced-memory virtual textures (`r.VirtualTextureReducedMemory=1`, `r.VT.PoolSizeScale=0.35` across Groups `0..2`), actively evicting old-area mips while keeping `TEXTUREGROUP_UI` and `TEXTUREGROUP_Pixels2D` crisp at `2048px` (`TMGS_NoMipmaps`, `NumStreamedMips=0`).
+- **Finalized-pool keep-list overlap accounting (`src/runtime/nvn_dk.c`, `src/common/giveback.c`)**: prunes `g_o2n_gb_keep` entries overlapped by newly initialized live NVN pools so reclaim skips fewer stale runs and logs accurate dead-pool totals.
+
+### Improved
+
+- **Major 3D GPU performance boost (`games/p3r/profile.ini`, `src/runtime/nvn_dk.c`)**:
+  - Set `gpu_target_barrier = off` (UE4.27's `RHIEndRenderPass` already emits explicit NVN barriers on render-target transitions, eliminating 68–122 redundant full-GPU stalls per frame).
+  - Ported upstream PR `#56` to defer redundant empty render-target bindings (`SetRenderTargets(0, NULL, NULL)`), reducing GPU state churn and service-thread replay work.
+  - Pinned `performance_profile = 0x92220007` (`1020 / 460.8 / 1600 MHz` handheld default) explicitly in `profile.ini`.
+- **Upgraded Switch 1 visual quality (`games/p3r/tools/build_s1_config_pak.py`)**:
+  - Restored stock TAA (`r.DefaultFeature.AntiAliasing=2`, `r.PostProcessAAQuality=3`, `r.TemporalAA.Upsampling=1`), hardware occlusion queries (removed `r.AllowOcclusionQueries=0`), sharp upscaling (`r.Upscale.Quality=2`), filmic tonemapper (`r.Tonemapper.Quality=5`, `r.Tonemapper.GrainQuantization=1`), bloom (`r.BloomQuality=5`, `r.Filter.SizeScale=0.8`), light shafts (`r.LightShaftQuality=1`), auto-exposure (`r.DefaultFeature.AutoExposure=True`, `r.EyeAdaptationQuality=2`), character SSS (`r.SSS.Quality=1`, `r.SSS.HalfRes=1`), particle/Niagara density and lighting (`r.EmitterSpawnRateScale=0.75`, `r.ParticleLightQuality=1`, `fx.Niagara.QualityLevel=2`, `r.TranslucencyVolumeBlur=1`).
+  - Funded by the `gpu_target_barrier = off` GPU headroom: upgraded shadows to 2 CSM cascades at `1024px` with static preshadow caching (`r.Shadow.CSM.MaxCascades=2`, `r.Shadow.MaxResolution=1024`, `r.Shadow.MaxCSMResolution=1024`, `r.Shadow.CachePreshadow=1`), restored half-res ambient occlusion (`r.AmbientOcclusionLevels=1`, `r.AmbientOcclusionMaxQuality=60`), and restored lightweight cinematic DoF (`r.DepthOfFieldQuality=1`, `sg.PostProcessQuality=1`).
+  - Upgraded 3D texture filtering to trilinear (`MipFilter=linear`) and raised `CharacterNormalMap`, `CharacterSpecular`, `WorldNormalMap`, `Lightmap`, and `Shadowmap` `MaxLODSize` from `512` to `1024`.
+
+### New
+
+- **`Ounce2NX.nro` per-game graphics options (`games/p3r/patches/20-shadow-preset.ini`)**:
+  - **Graphics preset**: choose between **Switch 1 (Balanced)** (default, skips Switch 2 High runtime CVar overrides) and **Switch 2 (High)** (for docked / high-OC setups).
+  - **Anisotropic filtering**: choose between **8x**, **4x** (default), and **2x** via `gpu_max_anisotropy`.
+
 ## 0.1.6-p3r.2
 
 Performance, stability, and shader-correctness update for **Persona 3 Reload** on Switch 1 ([`sakata32/Ounce2NX-p3r`](https://github.com/sakata32/Ounce2NX-p3r)). Rebuild the title NSP (and let the Setup Wizard or `o2n_shbuild.py` update targeted `imageAtomic` shaders) to pick up all fixes.

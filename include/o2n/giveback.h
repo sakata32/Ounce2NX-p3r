@@ -190,6 +190,11 @@ uint64_t o2n_gb_keep(O2nGbKeep *k, const O2nGiveback *g, uint64_t addr, uint64_t
 /* Forgets run i. */
 void o2n_gb_keep_remove(O2nGbKeep *k, const O2nGiveback *g, uint32_t i);
 
+/* Forgets every noted run overlapping [addr, addr + size) (e.g. a new live
+   pool taking over that virtual address range). Preserves `reused` and `lost`
+   bits; returns the bytes removed. Caller holds the keep lock. */
+uint64_t o2n_gb_keep_prune(O2nGbKeep *k, const O2nGiveback *g, uint64_t addr, uint64_t size);
+
 /* Bytes of the chunks [addr, addr + size) touches that are noted now (a pool
    made over the data a finalized pool left). Atomics only: any thread,
    without the lock. */
