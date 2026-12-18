@@ -2,7 +2,37 @@
 
 Experimental Switch 1 support for **Persona 3 Reload** (Switch 2 update `262144` / `v1.03`, Unreal Engine 4.27 `SageNVN`), built on top of [Ounce2NX `v0.1.6`](https://github.com/traumzip/Ounce2NX).
 
-> **Legal / Clean-Room Notice:** This repository contains **no** copyrighted game files, **no** encryption keys (`prod.keys` or UE4 AES keys), **no** compiled shader packs, **no** `.pak`/`.nsp` files, and **no** game artwork. You must supply your own Switch 2 dump of the game and your own console keys, and build everything locally.
+> **Legal / Clean-Room Notice:** This repository and its Releases contain **no** copyrighted game files, **no** encryption keys (`prod.keys` or UE4 AES keys), **no** compiled shader packs, **no** `.pak`/`.nsp` files, and **no** game artwork. You must supply your own Switch 2 dump of the game and your own keys, and build everything locally on your PC.
+
+---
+
+## Beginner Quickstart (Easy Setup Wizard GUI — No Terminal Needed!)
+
+If you just want to play the game on your Switch 1 without typing terminal commands, use the **Beginner Setup Wizard** from **[GitHub Releases](../../releases)**:
+
+### What You Need
+1. A modded **Switch 1** running Atmosphère (tested on HOS `21.2.0` / Atmosphère `1.11.1`) + an NSP installer (e.g. DBI).
+2. Your own Switch 2 dump of **Persona 3 Reload v1.03** (update `262144` folder with `exefs/` + `romfs/`, or a `.nup` dump file).
+3. Your Switch 1 **`prod.keys`** file.
+4. Your 64-character **UE4 encryption key** (entered into a password box — stays in RAM only, never saved to disk or logs).
+5. Upstream Linux x86_64 builds of [`repak`](https://github.com/trumank/repak/releases) (`repak_cli-x86_64-unknown-linux-gnu.tar.xz`) and [`retoc`](https://github.com/trumank/retoc/releases) (`retoc_cli-x86_64-unknown-linux-gnu.tar.xz`) — you can select the downloaded `.tar.xz` archives directly inside the wizard and it extracts them automatically!
+6. A PC with **Linux** (including Steam Deck) or **Windows 10/11 with WSL2** (`wsl --install -d Ubuntu`).
+
+### 4 Simple Steps
+1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the latest [GitHub Release](../../releases) and unzip it.
+2. Start the visual Setup Wizard:
+   - **Linux / SteamOS:** double-click or run `./Start-P3R-Wizard.sh`
+   - **Windows (WSL2):** double-click `Start-P3R-Wizard-Windows-WSL.bat`
+   - *(Or if you downloaded `Ounce2NX-x86_64.AppImage`, run `./Ounce2NX-x86_64.AppImage --p3r-wizard`.)*
+3. Your web browser opens automatically with a 4-step guided wizard:
+   - **Step 1 — Your Files:** Pick your dump folder (or `.nup`), `prod.keys`, `repak`, `retoc`, and UE4 key (with an instant **Test Key** button and built-in visual folder browser).
+   - **Step 2 — Options:** Pick your output folder, optional custom HOME menu icon, overlay toggle, and optional **12 EdiZon Cheats** (all OFF by default).
+   - **Step 3 — Build:** Click **Start Build**! The wizard automatically unpacks configs & shaders, compiles all ~32,246 Switch 1 shaders (with live ETA and safe stop/resume), builds `pakchunk6-Sage.pak` + `__chunks` + `Persona 3 Reload.nsp`, and splits any `>= 4 GiB` files into FAT32-safe `.o2n-parts`.
+   - **Step 4 — Install on Switch:** Copy the finished `SD_CARD_READY` folder to your Switch SD card root, install `sdmc:/switch/ounce2nx/install/Persona 3 Reload.nsp` with DBI, and launch!
+
+### Recommended Switch Clocks
+- `profile.ini` requests `performance_profile = 0x92220007` (`1020 / 460.8 / 1600 MHz` handheld).
+- Menus and cutscenes hit **30 FPS** at stock clocks; heavy 3D areas benefit from `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) for a locked 30 FPS.
 
 ---
 
@@ -22,24 +52,22 @@ Experimental Switch 1 support for **Persona 3 Reload** (Switch 2 update `262144`
    - `01-address-region.ini`: caps UE4's default virtual address region `62 GiB -> 48 GiB` to fit Switch 1's alias space.
    - `10-render-size.ini`: switches hardcoded `1920x1080` display/swapchain & 4 kernel RTs to native Switch 1 `1280x720`.
    - `20-shadow-preset.ini`: skips the Switch 2 30fps High-preset CVar override block (`main+0x0b314d4`) so Switch 1 shadow/AO/translucency INI overrides take effect while keeping the native 30fps cap.
-5. **Clean-Room Helper Scripts (`games/p3r/tools/`)**
-   - `extract_ue4_shaders.py`: scans already-unpacked UE4 files (`GlobalShaderCache-SF_GLSL_SAGE.bin` + unpacked IoStore bundles) for `LSLGS` NVN2 shaders into Ounce2NX's `shaders.tsv` layout.
+5. **Clean-Room Helper Tools (`games/p3r/tools/`)**
+   - `p3r_wizard.py`: beginner-friendly local web Setup Wizard GUI (zero pip dependencies).
+   - `extract_ue4_shaders.py`: scans already-unpacked UE4 files (`GlobalShaderCache-SF_GLSL_SAGE.bin` + unpacked IoStore chunks) for `LSLGS` NVN2 shaders into Ounce2NX's `parts/` + `shaders.tsv` layout.
    - `build_s1_config_pak.py`: applies Switch 1 UE4 CVar/scalability overrides onto your unpacked stock INIs and packs `pakchunk6-Sage.pak`.
-   - `gen_edizon_cheats.py`: auto-detects your compiled `o2n-game.nso` Build ID and `g_b` offsets from `o2n-game.elf` to generate a matching Atmosphère/EdiZon cheat file (`12` cheats / `27` entries) + default-OFF `toggles.txt`.
+   - `gen_edizon_cheats.py`: auto-detects your compiled `o2n-game.nso` Build ID and `g_b` offsets (from `o2n-game.elf` or release `o2n-game-offsets.json`) to generate a matching Atmosphère/EdiZon cheat file (`12` cheats / `27` entries) + default-OFF `toggles.txt`.
 
 ---
 
-## Requirements
+## Advanced: Manual Command-Line Build (From Source)
 
-- Modded Switch 1 running Atmosphère (tested on HOS `21.2.0` / Atmosphère `1.11.1`)
-- Your own Switch 2 dump of **Persona 3 Reload** (`v1.03` / update `262144`: `exefs/` and `romfs/`)
-- Your Switch console's `prod.keys`
-- Linux (or WSL2) with Ounce2NX's build dependencies (`devkitA64`, `libnx`, `deko3d`, `switch-ffmpeg` / `libavcodec`, `o2n-uam` `072606bc`, `o2n_xlate`)
-- Upstream UE4 archive tools: [`repak`](https://github.com/trumank/repak) (for `.pak`) and [`retoc`](https://github.com/trumank/retoc) (for `.utoc`/`.ucas` IoStore bundles), plus `openssl`
+<details>
+<summary>Expand manual CLI instructions (if building from source instead of using the Release Wizard)</summary>
 
----
-
-## Step-by-Step Build & Setup
+### Requirements
+- Linux (or WSL2) with Ounce2NX's build dependencies (`devkitA64`, `libnx`, `deko3d`, `switch-ffmpeg` / `libavcodec`, `o2n-uam`, `o2n_xlate`)
+- Upstream UE4 archive tools: [`repak`](https://github.com/trumank/repak/releases) and [`retoc`](https://github.com/trumank/retoc/releases), plus `openssl`
 
 ### 1. Build the Runtime, Shader Tools, and Wrapper NSP
 
@@ -54,17 +82,18 @@ Create `games/p3r/local.ini` (git-ignored) pointing to your dump (and optional 2
 
 ```bash
 O2N_KEYS=/path/to/prod.keys python3 scripts/pack-game.py pack games/p3r
-python3 scripts/sdftp.py write-ini games/p3r -o build/games/p3r-game.ini
+python3 scripts/sdftp.py write-ini games/p3r build/games/p3r-game.ini
 ```
 
 ### 2. Extract and Compile Shaders Locally
 
-Unpack your dump's `GlobalShaderCache-SF_GLSL_SAGE.bin` (from `pakchunk0-Sage.pak` via `repak`) and your `.utoc`/`.ucas` shader bundles (via `retoc`) into a local working directory (e.g. `work/unpacked/`), then extract and build `shaders.pack`:
+Unpack your dump's `GlobalShaderCache-SF_GLSL_SAGE.bin` (from `pakchunk0-Sage.pak` via `repak`) and your `.utoc`/`.ucas` containers (via `retoc --aes-key <KEY> unpack-raw <file.utoc> <tmp>`) into unpacked folders, then extract and build `shaders.pack`:
 
 ```bash
 python3 games/p3r/tools/extract_ue4_shaders.py work/unpacked/ -o work/p3r-shaders-extract
-python3 tools/shaders/o2n_shbuild.py --profile games/p3r work/p3r-shaders-extract work/p3r-shaders-work
-python3 tools/host/o2n_shpack.py work/p3r-shaders-work/work work/p3r-shaders-work/shaders.pack
+python3 tools/shaders/o2n_shbuild.py --profile games/p3r \
+  --pack work/p3r-shaders-work/shaders.pack \
+  work/p3r-shaders-extract work/p3r-shaders-work
 ```
 
 *(32,246 / 32,285 shaders compile cleanly. The remaining 39 compute shaders are 8 unused Volumetric Cloud shaders disabled via `r.VolumetricCloud=0` and 31 minor Niagara GPU particle emitters that Ounce2NX safely skips without crashing.)*
@@ -110,14 +139,7 @@ sdmc:/switch/ounce2nx/games/p3r/
 
 Install `build/games/Persona 3 Reload.nsp` using your NSP installer (e.g. DBI).
 
-### 5. Recommended Clocks
-
-- `profile.ini` requests `performance_profile = 0x92220007` (`1020 / 460.8 / 1600 MHz` handheld).
-- Menus and cutscenes hit **30 FPS** at stock clocks; heavy 3D areas benefit from `sys-clk` overclocking (**GPU `614–768 MHz`**, **RAM `1600 MHz`**) for a locked 30 FPS.
-
----
-
-## Optional: Generating Atmosphère / EdiZon Cheats
+### 5. Optional: Generating Atmosphère / EdiZon Cheats
 
 Because `dmnt:cht` targets your compiled `o2n-game.nso` Build ID, run the generator after building `o2n-game.nso`:
 
@@ -135,3 +157,5 @@ sdmc:/atmosphere/contents/0100537DBA0B4000/cheats/
 ```
 
 Open EdiZon Overlay (Tesla) or Breeze **after** launching the game to attach and toggle cheats (12 cheats included: Infinite HP/SP party-only, 1-Hit Kill enemies-only, Max Money, Money/EXP 2x/4x/8x, No Item Consumption, Max Social Stats, Max Theurgy, 100% Crit party-only, Free Compendium, 100% Shuffle Time).
+
+</details>

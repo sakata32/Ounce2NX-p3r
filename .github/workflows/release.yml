@@ -37,7 +37,7 @@ jobs:
           apt-get install -y --no-install-recommends git make cmake ninja-build patch ca-certificates \
             g++ meson python3-mako bison flex
           need=""
-          for p in deko3d uam switch-glm; do dkp-pacman -Q "$p" >/dev/null 2>&1 || need="$need $p"; done
+          for p in deko3d uam switch-glm switch-ffmpeg; do dkp-pacman -Q "$p" >/dev/null 2>&1 || need="$need $p"; done
           if [ -n "$need" ]; then dkp-pacman -Sy --noconfirm $need; fi
       - uses: actions/checkout@v7
       - name: Build
@@ -53,15 +53,18 @@ jobs:
             echo "the runtime was built without Ounce2NX's uam" >&2
             exit 1
           fi
+          # Record Build ID + g_b offsets so release users can generate matching EdiZon cheats without the ELF.
+          python3 games/p3r/tools/gen_edizon_cheats.py --nso build/o2n-game.nso --elf build/o2n-game.elf \
+            --dump-offsets build/o2n-game-offsets.json
           # Every library the runtime links has its licence text listed.
           python3 -I scripts/collect-licenses.py --check-runtime-map app/build/game/o2n-game.map
           # The versions behind third_party/licenses' libnx and newlib texts.
-          dkp-pacman -Q devkitA64 libnx deko3d switch-tools || true
+          dkp-pacman -Q devkitA64 libnx deko3d switch-tools switch-ffmpeg || true
           grep -h "_NEWLIB_VERSION " "$DEVKITPRO/devkitA64/aarch64-none-elf/include/_newlib_version.h" || true
       - name: Collect
         run: |
           mkdir -p out/build out/external/bin
-          cp build/o2n-game.nso build/Ounce2NX.nro out/build/
+          cp build/o2n-game.nso build/o2n-game-offsets.json build/Ounce2NX.nro out/build/
           cp "$DEVKITPRO/tools/bin/npdmtool" "$DEVKITPRO/tools/bin/nacptool" out/external/bin/
       - uses: actions/upload-artifact@v7
         with:
@@ -142,10 +145,14 @@ jobs:
             docker run --rm -v "$PWD:/w:ro" -w /w "$img" \
               bash /w/scripts/test-appimage.sh /w/out/Ounce2NX-x86_64.AppImage
           done
+      - name: Build P3R Beginner Setup Wizard bundle
+        run: ./scripts/build-p3r-wizard.sh out/Ounce2NX-x86_64.AppImage --out out
       - uses: actions/upload-artifact@v7
         with:
           name: appimage-linux-x86_64
-          path: out/Ounce2NX-x86_64.AppImage
+          path: |
+            out/Ounce2NX-x86_64.AppImage
+            out/Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip
           if-no-files-found: error
 
   release:
@@ -177,7 +184,7 @@ jobs:
         run: |
           mkdir dist
           cp parts/*.zip dist/
-          cp appimage/*.AppImage dist/
+          cp appimage/*.AppImage appimage/*.zip dist/
           # The sums of exactly these files (each system's job wrote its own).
           (cd dist && sha256sum *.zip *.AppImage > SHA256SUMS)
           # The version's list in CHANGELOG.md; without one, no release.

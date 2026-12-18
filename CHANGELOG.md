@@ -3,6 +3,30 @@
 What each release fixes, adds, improves or removes. The release workflow puts
 a version's list into its release notes (`scripts/release-notes.sh`).
 
+## 0.1.6-p3r.1
+
+Experimental **Persona 3 Reload** Switch 1 support on top of Ounce2NX `v0.1.6`, plus a beginner-friendly Setup Wizard GUI so you don't need any terminal commands.
+
+### Easy Start (Beginners — Recommended for Persona 3 Reload)
+
+1. Download **`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`** from the Assets below and extract it.
+2. Double-click **`Start-P3R-Wizard.sh`** (Linux / SteamOS) or **`Start-P3R-Wizard-Windows-WSL.bat`** (Windows with WSL2).
+3. Follow the 4 visual steps in your browser — the wizard bundles the Switch 1 runtime, shader compiler, NSP builder, and Python, checks your dump & keys, compiles shaders, builds `pakchunk6-Sage.pak` + `__chunks` + `Persona 3 Reload.nsp` + optional EdiZon cheats, and prepares a FAT32-ready `SD_CARD_READY` folder to copy straight to your Switch SD card.
+
+*(You can also download **`Ounce2NX-x86_64.AppImage`** for the standard Ounce2NX desktop app, or run `./Ounce2NX-x86_64.AppImage --p3r-wizard`.)*
+
+### New
+
+- Experimental **Persona 3 Reload** (`v1.03` / update `262144`, Unreal Engine 4.27 `SageNVN`) support with 14 binary patches (`games/p3r/`).
+- Beginner-friendly **Persona 3 Reload Setup Wizard GUI** (`Ounce2NX-P3R-Setup-Wizard-linux-x86_64.zip`) with built-in file browser, automatic `repak`/`retoc` archive extraction, live key check, resumable shader compilation, automatic FAT32 `.o2n-parts` splitting, optional HOME icon converter, and optional Build-ID-matched EdiZon cheats (12 cheats, all OFF by default).
+- NEON H.264 movie decoder via `libavcodec` (`ff_h264_decoder`, GPU-arena DPB frames) for CriWare cutscenes at 30 FPS.
+
+### Fixed
+
+- UE4 GPUScene / `FScatterCopyCS` compute fixes (`NVN_POOL_SHADER_CODE` in `raw_build()`, Compute UBO table `0x210..0x30F`, UBO 13 pre-mapping) fixing invisible 3D static meshes.
+- Queue 1 zero-scratch check (`g_pack_scratch_said`), `NVN_POOL_COMPRESSIBLE` mip cutting (`tex_cut`), and finalized pool reclaim (`fin_keep`), fixing Camp menu OOM crashes.
+- UE4 geometry shader input topology (`triangles`) and bindless texture/image shader translation (`cb0_40000000[32]`), compiling 32,246 / 32,285 Persona 3 Reload shaders cleanly.
+
 ## 0.1.6
 
 Build your games again with this version.

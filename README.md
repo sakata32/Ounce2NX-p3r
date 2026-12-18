@@ -13,7 +13,8 @@ Switch 1 is missing and converts the game's shaders for its GPU.
 - Fast Fusion
 - Donkey Kong Bananza (experimental, needs overclocking)
 - Mewgenics (experimental)
-- Persona 3 Reload (experimental — see [games/p3r/README.md](games/p3r/README.md))
+- Persona 3 Reload (experimental — includes beginner Setup Wizard GUI in
+  [Releases](../../releases); see [games/p3r/README.md](games/p3r/README.md))
 
 The desktop app shows experimental games. To hide them, set
 **Settings** > **Experimental** to **Hidden**.

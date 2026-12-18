@@ -105,6 +105,12 @@ PARTS = [
      "https://chromium.googlesource.com/webm/libvpx", ("runtime",),
      {"libvpx.txt": "third_party/libvpx/LICENSE", "libvpx-PATENTS.txt": "third_party/libvpx/PATENTS",
       "libvpx-AUTHORS.txt": "third_party/libvpx/AUTHORS"}, ""),
+    ("FFmpeg (libavcodec, libavutil; H.264 decoder)", "pacman:switch-ffmpeg",
+     "GPL-2.0-or-later (devkitPro switch-ffmpeg build; FFmpeg core is LGPL-2.1-or-later)",
+     "https://ffmpeg.org/ and https://github.com/devkitPro/pacman-packages", ("runtime",),
+     {"FFmpeg-GPL-2.0.txt": LIC + "FFmpeg-GPL-2.0.txt",
+      "FFmpeg-LGPL-2.1.txt": LIC + "FFmpeg-LGPL-2.1.txt"},
+     "Statically linked from devkitPro's switch-ffmpeg with --gc-sections keeping only ff_h264_decoder."),
     ("AMD FidelityFX Super Resolution 1 (shaders ported to GLSL)", "", "MIT",
      "https://github.com/GPUOpen-Effects/FidelityFX-FSR", ("runtime",),
      {"FSR1.txt": "src/runtime/shaders/LICENSE-FSR1.txt"}, ""),
@@ -209,7 +215,8 @@ BUILDS = ("settings", "runtime", "tools", "gui", "appimage")
 # The libraries the runtime links (app/build/game/o2n-game.map): each one a
 # part above.
 RUNTIME_LIBS = {
-    "libo2nvpx.a": "libvpx", "libdeko3d.a": "deko3d", "libnx.a": "libnx",
+    "libo2nvpx.a": "libvpx", "libavcodec.a": "FFmpeg", "libavutil.a": "FFmpeg",
+    "libdeko3d.a": "deko3d", "libnx.a": "libnx",
     "libg.a": "newlib", "libc.a": "newlib", "libm.a": "newlib", "libsysbase.a": "newlib",
     "libgcc.a": "GCC", "libstdc++.a": "GCC", "libsupc++.a": "GCC",
 }

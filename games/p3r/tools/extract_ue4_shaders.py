@@ -124,10 +124,15 @@ def collect_files(inputs: list[str]) -> list[tuple[str, str]]:
     return files
 
 
-def write_extract_dir(out_dir: str, items: dict) -> tuple[int, int]:
+def write_extract_dir(out_dir: str, items: dict, part_name: str | None = None) -> tuple[int, int]:
+    """Write or incrementally append shaders in Ounce2NX o2n_shextract.py layout:
+      - parts/<part_name>.bin (concatenated ctl + code blobs)
+      - shaders.tsv (7 columns: key, stage, part, offset, control, code, source)
+      - programs.tsv (header if absent)
+    """
     os.makedirs(out_dir, exist_ok=True)
-    for st in STAGES:
-        os.makedirs(os.path.join(out_dir, st), exist_ok=True)
+    parts_dir = os.path.join(out_dir, "parts")
+    os.makedirs(parts_dir, exist_ok=True)
 
     tsv_path = os.path.join(out_dir, "shaders.tsv")
     existing = {}
@@ -135,27 +140,37 @@ def write_extract_dir(out_dir: str, items: dict) -> tuple[int, int]:
         with open(tsv_path, "r", encoding="utf-8") as f:
             for line in f:
                 parts = line.rstrip("\n").split("\t")
-                if len(parts) >= 4 and parts[0] != "key":
+                if len(parts) >= 7 and parts[0] != "key":
                     existing[parts[0]] = parts
 
-    added = 0
-    for k, (st, ctl, code, label) in sorted(items.items()):
-        ctl_p = os.path.join(out_dir, st, f"{k}.ctl")
-        code_p = os.path.join(out_dir, st, f"{k}.code")
-        if not os.path.isfile(ctl_p):
-            with open(ctl_p, "wb") as f:
-                f.write(ctl)
-        if not os.path.isfile(code_p):
-            with open(code_p, "wb") as f:
-                f.write(code)
-        if k not in existing:
-            existing[k] = [k, st, str(len(ctl)), str(len(code)), label]
-            added += 1
+    new_items = [(k, items[k]) for k in sorted(items) if k not in existing]
+    added = len(new_items)
+
+    if new_items:
+        if not part_name:
+            idx = 0
+            while os.path.exists(os.path.join(parts_dir, f"ue4_{idx}.bin")):
+                idx += 1
+            part_name = f"ue4_{idx}.bin"
+        part_path = os.path.join(parts_dir, part_name)
+        offset = 0
+        with open(part_path, "wb") as pf:
+            for k, (st, ctl, code, label) in new_items:
+                pf.write(ctl)
+                pf.write(code)
+                existing[k] = [k, st, part_name, str(offset), str(len(ctl)), str(len(code)), label]
+                offset += len(ctl) + len(code)
 
     with open(tsv_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("key\tstage\tctl_size\tcode_size\tsource\n")
+        f.write("key\tstage\tpart\toffset\tcontrol\tcode\tsource\n")
         for k in sorted(existing):
             f.write("\t".join(existing[k]) + "\n")
+
+    prog_path = os.path.join(out_dir, "programs.tsv")
+    if not os.path.isfile(prog_path):
+        with open(prog_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("vs\ths\tds\tgs\tps\n")
+
     return added, len(existing)
 
 
@@ -164,6 +179,7 @@ def main() -> None:
     ap.add_argument("inputs", nargs="+", help="Unpacked file(s) or folder(s) to scan for LSLGS shaders")
     ap.add_argument("-o", "--out", required=True, help="Output Ounce2NX shader extract directory")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Worker threads")
+    ap.add_argument("--part-name", help="Optional part file name inside <out>/parts/ (default: auto ue4_<n>.bin)")
     args = ap.parse_args()
 
     files = collect_files(args.inputs)
@@ -179,7 +195,7 @@ def main() -> None:
                     merged[k] = val
                     stage_counts[val[0]] += 1
 
-    added, total = write_extract_dir(args.out, merged)
+    added, total = write_extract_dir(args.out, merged, part_name=args.part_name)
     summary = ", ".join(f"{st}={stage_counts[st]}" for st in STAGES if stage_counts[st])
     print(f"Scanned {len(files)} file(s): found {len(merged)} unique shaders ({summary or 'none'})")
     print(f"Wrote {args.out}/shaders.tsv (+{added} new, {total} total)")

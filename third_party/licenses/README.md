@@ -34,3 +34,5 @@ the fetched sources do carry, beside each build ([docs/licences.md](../../docs/l
 | `musl.txt` | musl `v1.2.5` `COPYRIGHT` (the AppImage runtime is built against Alpine 3.21's musl) |
 | `zstd.txt` | facebook/zstd `v1.5.6` `LICENSE` |
 | `zlib.txt` | madler/zlib `v1.3.1` `LICENSE` |
+| `FFmpeg-GPL-2.0.txt` | FFmpeg `n7.1` `COPYING.GPLv2` (devkitPro's `switch-ffmpeg` builds FFmpeg with `--enable-gpl`) |
+| `FFmpeg-LGPL-2.1.txt` | FFmpeg `n7.1` `COPYING.LGPLv2.1` |

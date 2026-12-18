@@ -187,6 +187,9 @@ def collect():
         out.append((rel, src))
 
     need("build/o2n-game.nso", os.path.join(ROOT, "build", "o2n-game.nso"), "make")
+    offsets_json = os.path.join(ROOT, "build", "o2n-game-offsets.json")
+    if os.path.isfile(offsets_json):
+        out.append(("build/o2n-game-offsets.json", offsets_json))
     try:
         stock = o2n_nso.built_with_stock_uam(out[-1][1])
     except (OSError, ValueError) as e:

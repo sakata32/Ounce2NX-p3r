@@ -13,6 +13,7 @@ Copy both files to `sdmc:/atmosphere/contents/0100537DBA0B4000/cheats/`.
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import struct
@@ -331,6 +332,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--nso", default="build/o2n-game.nso", help="Compiled Ounce2NX NSO (to read Build ID)")
     ap.add_argument("--elf", default="build/o2n-game.elf", help="Compiled Ounce2NX ELF (to read g_b offsets)")
+    ap.add_argument("--offsets-json", help="Precomputed JSON file with build_id, dst, stack_mapped (bundled in releases)")
+    ap.add_argument("--dump-offsets", help="Write detected build_id, dst, stack_mapped to JSON and exit")
     ap.add_argument("--build-id", help="Override 16-hex-char NSO Build ID")
     ap.add_argument("--dst-off", type=lambda s: int(s, 0), help="Override MAIN-relative offset of g_b.dst")
     ap.add_argument("--stack-off", type=lambda s: int(s, 0), help="Override MAIN-relative offset of g_b.stack_mapped")
@@ -340,8 +343,23 @@ def main() -> None:
     bid = args.build_id.upper() if args.build_id else read_nso_build_id(args.nso)
     if args.dst_off is not None and args.stack_off is not None:
         off_dst, off_stack = args.dst_off, args.stack_off
+    elif args.offsets_json and os.path.isfile(args.offsets_json):
+        meta = json.load(open(args.offsets_json, encoding="utf-8"))
+        meta_bid = str(meta.get("build_id", "")).upper()
+        if meta_bid and meta_bid != bid:
+            sys.exit(f"Offsets JSON Build ID ({meta_bid}) does not match {args.nso} ({bid})")
+        off_dst = int(meta["dst"])
+        off_stack = int(meta["stack_mapped"])
     else:
         off_dst, off_stack = detect_gb_offsets(args.elf)
+
+    if args.dump_offsets:
+        os.makedirs(os.path.dirname(os.path.abspath(args.dump_offsets)), exist_ok=True)
+        with open(args.dump_offsets, "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"build_id": bid, "dst": off_dst, "stack_mapped": off_stack}, f, indent=2)
+            f.write("\n")
+        print(f"Wrote {args.dump_offsets} (Build ID {bid}, dst={off_dst:#x}, stack_mapped={off_stack:#x})")
+        return
 
     cheat_text, toggle_text = generate_cheats(off_dst, off_stack)
     os.makedirs(args.out_dir, exist_ok=True)

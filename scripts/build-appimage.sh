@@ -223,6 +223,25 @@ cat > "$APPDIR/AppRun" <<'EOF'
 # Starts the app. No library path is set: the programs it starts (zenity,
 # gio, ffmpeg) are the system's own.
 HERE="$(dirname "$(readlink -f "$0")")"
+if [ "${1:-}" = "--p3r-wizard" ]; then
+    shift
+    DATA="${XDG_DATA_HOME:-$HOME/.local/share}/ounce2nx"
+    PAY="$HERE/usr/share/ounce2nx/payload"
+    PY0="$PAY/python/bin/python3"
+    eval "$("$PY0" -I -X utf8 -c '
+import json, shlex, subprocess, sys
+out = subprocess.check_output(
+    [sys.argv[1], "-I", "-X", "utf8", sys.argv[2], "bundled", sys.argv[3], sys.argv[4]],
+    text=True,
+)
+for line in out.splitlines():
+    d = json.loads(line)
+    if d.get("t") == "result":
+        print("CO=" + shlex.quote(d["data"]["dir"]))
+        print("PY=" + shlex.quote(d["data"]["python"]))
+' "$PY0" "$HERE/usr/bin/engine/o2n_fetch.py" "$PAY" "$DATA")"
+    exec "$PY" -s -X utf8 "$CO/games/p3r/tools/p3r_wizard.py" "$@"
+fi
 exec "$HERE/usr/bin/ounce2nx-gui" "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"
