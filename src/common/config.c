@@ -1206,6 +1206,14 @@ bool o2n_game_info_load(O2nGameInfo *gi, const char *path)
             } else if (!gi->language_bad_line) {
                 gi->language_bad_line = lineno;
             }
+        } else if (strcmp(key, "cpu_boost_mode") == 0) {
+            static const char *const k_boost[] = {"fastload", "off"};
+            int i2 = lookup(val, k_boost, 2);
+            if (i2 >= 0) {
+                gi->cpu_boost_off = i2 == 1;
+            } else if (!gi->cpu_boost_bad_line) {
+                gi->cpu_boost_bad_line = lineno;
+            }
         } else if (strcmp(key, "game_log") == 0) {
             if (gi->game_log_count < O2N_GAME_LOG_MAX &&
                 o2n_patch_parse_entry(val, &gi->game_log[gi->game_log_count])) {

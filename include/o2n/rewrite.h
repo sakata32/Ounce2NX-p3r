@@ -82,6 +82,21 @@ int o2n_rewrite_classify(uint32_t insn, const O2nRewriteOptions *opt);
 /* Upper bound of patch words one site needs (0 for in-place rewrites). */
 size_t o2n_rewrite_stub_words(uint32_t insn, const O2nRewriteOptions *opt);
 
+/* Add one classified site to the sizing pass. */
+void o2n_rewrite_account(O2nRewriteStats *st, uint32_t insn, int kind);
+
+/* Optional collector for boot. Returning false stops collection, never scanning. */
+typedef bool (*O2nCollectSite)(void *ctx, size_t word, unsigned kind);
+void o2n_rewrite_collect(const uint32_t *text, size_t words, const O2nRewriteOptions *opt,
+                         O2nRewriteStats *st, O2nCollectSite collect, void *ctx);
+
+#define O2N_SITE_SHIFT 28
+#define O2N_SITE_MASK ((1u << O2N_SITE_SHIFT) - 1)
+
+/* Only for a validated plan over the same unmodified text. */
+int o2n_rewrite_planned(O2nRewriteTarget *t, const O2nRewriteOptions *opt, O2nRewriteStats *st,
+                        const uint32_t *sites, size_t count, char *err, size_t errsz);
+
 /* Pass 1: counts sites and patch words. Does not write. */
 void o2n_rewrite_scan(const uint32_t *text, size_t words, const O2nRewriteOptions *opt,
                       O2nRewriteStats *st);

@@ -675,7 +675,17 @@ typedef struct {
     uint32_t offset;
     uint32_t from, to;
     const char *what;
+    const uint32_t *to_set; /* not NULL: a game.ini choice sends this instead of to */
 } Xarg;
+
+/* cpu_boost_mode (o2n/config.h): what SetCpuBoostMode(FastLoad) is sent as.
+   1 (FastLoad, the default) or 0 (Disabled). */
+static uint32_t g_cpu_boost_to = 1;
+
+void o2n_ipc_set_cpu_boost(bool fastload)
+{
+    g_cpu_boost_to = fastload ? 1u : 0u;
+}
 
 static const Xarg k_xarg[] = {
     /* (Library applet IDs: applet_id_s1.) SetCpuBoostMode. The Switch 2
@@ -683,8 +693,12 @@ static const Xarg k_xarg[] = {
        nn::applet::SetCpuBoostMode accepts only 0 and 2. Switch 1 am rejects
        2 with 128-506, and the SDK aborts on that. Switch 1's FastLoad (boost
        the CPU) is 1, as libnx names it (ApmCpuBoostMode_FastLoad). Its 2 is
-       a power-saving mode. */
-    {O2N_IF_AM_COMMON_STATE, 66, 0, 2, 1, "SetCpuBoostMode FastLoad"},
+       a power-saving mode.
+       Switch 1's boost mode also drops the GPU to 76.8 MHz while it lasts,
+       and a game may ask for it at boot and keep it: cpu_boost_mode = off
+       sends 0 (Disabled) instead, so the GPU keeps its clock (a clock tool
+       can still raise the CPU), at the cost of the CPU boost on loads. */
+    {O2N_IF_AM_COMMON_STATE, 66, 0, 2, 1, "SetCpuBoostMode FastLoad", &g_cpu_boost_to},
 };
 
 static uint32_t g_xarg_logged; /* bit per k_xarg entry */
@@ -844,12 +858,13 @@ int o2n_ipc_translate(O2nIpcCall *c, void *msg, size_t cap)
         if (o2n_rd32(arg) != x->from) {
             continue;
         }
-        o2n_wr32(arg, x->to);
+        const uint32_t to = x->to_set ? *x->to_set : x->to;
+        o2n_wr32(arg, to);
         c->arg_changed = true;
         uint32_t bit = 1u << (k & 31);
         if (!(__atomic_fetch_or(&g_xarg_logged, bit, __ATOMIC_RELAXED) & bit)) {
             O2N_INFO("ipc %s %s %u: Switch 2 %s 0x%x sent as Switch 1 0x%x", c->name,
-                     o2n_iface_name(x->iface), x->cmd, x->what, x->from, x->to);
+                     o2n_iface_name(x->iface), x->cmd, x->what, x->from, to);
         }
     }
     return ret;

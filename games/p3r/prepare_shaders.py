@@ -571,6 +571,7 @@ def _capture(source, *, lite):
     i_ssr2 = next(i for i, l in enumerate(lines) if l == "    if (temp_83)")
     i_ssr2_e = next(i for i in range(i_ssr2, i_ssr2 + 35) if lines[i] == "    temp_366 = temp_365;")
     lines[i_ssr2:i_ssr2_e + 1] = [
+        "    temp_362 = clamp(temp_14 + (temp_346 + -1.0), 0.0, 1.0);",
         "    temp_366 = temp_83 ? temp_350 : fma(temp_40, temp_285, temp_350);",
     ]
     i_t575 = next(i for i, l in enumerate(lines) if l.startswith("    temp_575 = fma("))
@@ -744,165 +745,390 @@ def capture_lite(source):
 
 # --- 39-contact-shadows ------------------------------------------------------
 
+def _split_rectlight_m4(m4_lines):
+    """De-interleave the two LTC specular lobes in ClearCoat RectLight (m4) so the
+    clear-coat lobe finishes before the base lobe begins, cutting peak GPRs with
+    100% bit-exact arithmetic."""
+    pad = m4_lines[0][:len(m4_lines[0]) - len(m4_lines[0].lstrip())]
+    texs = [i for i, l in enumerate(m4_lines) if "textureLod(" in l]
+    if len(texs) != 4:
+        return m4_lines
+    _i_t1, i_t2, i_t3, i_t4 = texs
+
+    base_mat_lines = m4_lines[i_t2:i_t2 + 5]
+    base_amp_lines = m4_lines[i_t4:i_t4 + 2]
+    v_amp1 = m4_lines[i_t3].strip().split(" = ")[0]
+    v_amp2 = base_amp_lines[0].strip().split(" = ")[0]
+    i_amp2_diff = next(i for i, l in enumerate(m4_lines) if f"= {v_amp2}.x +" in l)
+    amp2_diff_line = m4_lines[i_amp2_diff]
+
+    i_1590 = next(i for i, l in enumerate(m4_lines) if "clamp(inversesqrt(" in l and "-0.745000005" in l)
+    i_1647 = next(i for i in range(i_1590, len(m4_lines)) if m4_lines[i].count("fma(") >= 7)
+    i_1668 = next(i for i in range(i_1647 + 1, len(m4_lines)) if m4_lines[i].count("fma(") >= 7)
+    v_1647 = m4_lines[i_1647].strip().split(" = ")[0]
+    v_1645 = re.match(rf"^{pad}temp_\d+ = fma\((temp_\d+), \1,", m4_lines[i_1647])[1]
+    v_1668 = m4_lines[i_1668].strip().split(" = ")[0]
+    v_1667 = re.match(rf"^{pad}temp_\d+ = fma\((temp_\d+), \1,", m4_lines[i_1668])[1]
+
+    # Parse top-level statements/ifs in the interleaved region [i_1590+1 .. i_1647]
+    # and pull Lobe 1's backward slice ahead of Lobe 2.
+    mid_stmts = []
+    idx = i_1590 + 1
+    while idx <= i_1647:
+        if m4_lines[idx].startswith(pad + "if ("):
+            end = m4_lines.index(pad + "}", idx + 1)
+            mid_stmts.append(m4_lines[idx:end + 1])
+            idx = end + 1
+        else:
+            mid_stmts.append([m4_lines[idx]])
+            idx += 1
+
+    need = {v_1647, v_1645}
+    lobe1_mid_idx = set()
+    for si in range(len(mid_stmts) - 1, -1, -1):
+        blk = mid_stmts[si]
+        lhs_vars = {m[1] for l in blk for m in [re.match(r"^ +(temp_\d+) = ", l)] if m}
+        if lhs_vars & need:
+            lobe1_mid_idx.add(si)
+            for l in blk:
+                m = re.match(r"^ +(temp_\d+) = (.*);$", l)
+                need.update(TEMP_RE.findall(m[2] if m else l))
+
+    lobe1_mid = [l for si, blk in enumerate(mid_stmts) if si in lobe1_mid_idx for l in blk]
+    lobe2_mid = [l for si, blk in enumerate(mid_stmts) if si not in lobe1_mid_idx for l in blk]
+
+    # Safety assertions: Lobe 1 does not depend on any variable assigned in deferred Lobe 2 statements.
+    deferred_lhs = {
+        m[1]
+        for l in base_mat_lines + base_amp_lines + [amp2_diff_line] + lobe2_mid
+        for m in [re.match(r"^ +(temp_\d+) = ", l)]
+        if m
+    }
+    lobe1_refs = {v for l in lobe1_mid for v in TEMP_RE.findall(l)}
+    assert lobe1_refs.isdisjoint(deferred_lhs), f"Lobe 1/2 hazard: {lobe1_refs & deferred_lhs}"
+
+    tail = m4_lines[i_1668 + 1:]
+    v_len1, v_z1, v_len2, v_z2 = [tail[x].strip().split(" = ")[0] for x in range(4)]
+    i_coat = next(i for i, l in enumerate(tail) if f"fma({v_amp1}.x +" in l and "0.0399999991" in l)
+    coat_line = tail[i_coat]
+    v_1702 = re.search(r"= (temp_\d+) \*", coat_line)[1]
+
+    i_abs = next(i for i, l in enumerate(tail) if re.fullmatch(rf"{pad}temp_\d+ = temp_\d+ > 0\.0;", l))
+    abs_pred_line = tail[i_abs]
+    v_abs = abs_pred_line.strip().split(" = ")[0]
+    i_abs_blk = next(i for i, l in enumerate(tail) if l == f"{pad}if (!(!{v_abs}))")
+    i_abs_end = tail.index(pad + "}", i_abs_blk + 1)
+    abs_body = tail[i_abs_blk + 2:i_abs_end]
+    v_a0_src, v_a1_src, v_a2_src = [tail[i_abs_end + k].strip().split(" = ")[1][:-1] for k in (1, 2, 3)]
+    i_base = next(i for i in range(i_abs_end, len(tail)) if f"min(0.0, (-({v_len2} *" in tail[i])
+    v_fac2 = re.search(rf"\* (temp_\d+)\)\)\);", tail[i_base])[1]
+
+    lobe1_finish = [
+        f"{pad}// Finish clear-coat LTC specular lobe before evaluating base LTC lobe.",
+        f"{pad}{v_len1} = {v_1647} * inversesqrt({v_1647});",
+        f"{pad}{v_z1} = {v_1645} * inversesqrt({v_1647});",
+        f"{pad}precise float coatSin = sqrt({v_len1});",
+        f"{pad}precise float coatFac = {v_z1};",
+        f"{pad}if ({v_z1} < coatSin)",
+        f"{pad}{{",
+        f"{pad}    precise float s = coatSin + max({v_z1}, -coatSin);",
+        f"{pad}    coatFac = (s * s) * (1.0 / (coatSin * 4.0));",
+        f"{pad}}}",
+        f"{pad}{v_1702} = min(0.0, (-({v_len1} * coatFac)));",
+        coat_line,
+    ]
+    lobe2_finish = [
+        f"{pad}{v_len2} = {v_1668} * inversesqrt({v_1668});",
+        f"{pad}{v_z2} = {v_1667} * inversesqrt({v_1668});",
+        f"{pad}precise float baseSin = sqrt({v_len2});",
+        f"{pad}{v_fac2} = {v_z2};",
+        f"{pad}if ({v_z2} < baseSin)",
+        f"{pad}{{",
+        f"{pad}    precise float s = baseSin + max({v_z2}, -baseSin);",
+        f"{pad}    {v_fac2} = (s * s) * (1.0 / (baseSin * 4.0));",
+        f"{pad}}}",
+        abs_pred_line,
+        f"{pad}{v_a0_src} = 1.0;",
+        f"{pad}{v_a1_src} = 1.0;",
+        f"{pad}{v_a2_src} = 1.0;",
+        f"{pad}if ({v_abs})",
+        f"{pad}{{",
+    ] + abs_body + [
+        f"{pad}}}",
+    ] + tail[i_abs_end + 1:]
+
+    skip_idx = set(range(i_t2, i_t2 + 5)) | set(range(i_t4, i_t4 + 2)) | {i_amp2_diff}
+    prefix = [l for i, l in enumerate(m4_lines[:i_1590 + 1]) if i not in skip_idx]
+    return (
+        prefix
+        + lobe1_mid
+        + lobe1_finish
+        + base_mat_lines
+        + base_amp_lines
+        + [amp2_diff_line]
+        + lobe2_mid
+        + m4_lines[i_1647 + 1:i_1668 + 1]
+        + lobe2_finish
+    )
+
+
 def contact_off(source):
-    """Strip both contact-shadow raymarch loops and flatten shading-model dispatch."""
+    """Strip both contact-shadow raymarch loops, guard optional G-buffer fetches,
+    merge duplicate projected shadow mask fetches, and flatten shading-model dispatch."""
     lines = source.copy()
 
-    # Guard bit-5 precomputed shadow lookup and custom-data G-buffer lookup.
-    i_t8 = next(i for i, l in enumerate(lines) if l.startswith("    temp_8 = textureLod("))
-    i_t13 = next(i for i, l in enumerate(lines) if l.startswith("    temp_13 = textureLod("))
-    t8_line = lines[i_t8]
-    t13_line = lines[i_t13]
-    lines[i_t8] = None
-    for k in range(i_t13, i_t13 + 4):
-        lines[k] = None
+    sm_line = next(l for l in lines if "& 15;" in l and "int(" in l)
+    sm_var = re.search(r"(temp_\d+) = int", sm_line)[1]
+    ge9_line = next(l for l in lines if f"= {sm_var} >= 9;" in l)
+    ge9_var = re.search(r"(temp_\d+) =", ge9_line)[1]
 
-    i_t34 = next(i for i, l in enumerate(lines) if l and l.startswith("    temp_34 = !temp_27 ? "))
-    lines[i_t34:i_t34 + 1] = [
+    # Guard bit-5 precomputed shadow lookup (1008xxxx) and custom-data G-buffer lookup (1007xxxx).
+    i_s = next(i for i, l in enumerate(lines) if "1008" in l and "textureLod(" in l)
+    i_c = next(i for i, l in enumerate(lines) if "1007" in l and "textureLod(" in l)
+    s_line = lines[i_s]
+    c_line = lines[i_c]
+    s_var = re.match(r"^    (temp_\d+) = ", s_line)[1]
+    c_var = re.match(r"^    (temp_\d+) = ", c_line)[1]
+    lines[i_s] = None
+    lines[i_c] = None
+    c_unpack = []
+    k = i_c + 1
+    while k < len(lines) and re.match(rf"^    temp_\d+ = {c_var}\.[xyzw];$", lines[k]):
+        c_unpack.append(lines[k])
+        lines[k] = None
+        k += 1
+
+    sh_re = re.compile(rf"^    (temp_\d+) = !(\w+) \? {s_var}\.([xyzw]) : intBitsToFloat\((\w+)\);$")
+    first_sh = next(i for i, l in enumerate(lines) if l and sh_re.fullmatch(l))
+    m_sh = sh_re.fullmatch(lines[first_sh])
+    bit5_var, bit6_var = m_sh[2], m_sh[4]
+    lines[first_sh:first_sh + 1] = [
         "    // Bit 5 supplies constant precomputed shadow factors.",
-        "    temp_8 = vec4(intBitsToFloat(temp_32));",
-        "    if (!temp_27)",
+        f"    {s_var} = vec4(intBitsToFloat({bit6_var}));",
+        f"    if (!{bit5_var})",
         "    {",
-        "    " + t8_line,
+        "    " + s_line,
         "    }",
-        "    temp_34 = temp_8.x;",
+        f"    {m_sh[1]} = {s_var}.{m_sh[3]};",
     ]
 
+    cm_re = re.compile(r"^    (temp_\d+) = temp_\d+ == 9 \|\| temp_\d+ == 7 \|\| temp_\d+ == 5 \|\| !temp_\d+;$")
+    cm_var = None
+    inserted_c = False
     expanded = []
     for line in lines:
         if line is None:
             continue
-        if line.startswith("    temp_35 = !temp_27 ? "):
-            expanded.append("    temp_35 = temp_8.y;")
-        elif line.startswith("    temp_37 = !temp_27 ? "):
-            expanded.append("    temp_37 = temp_8.z;")
-        elif line.startswith("    temp_39 = !temp_27 ? "):
-            expanded.append("    temp_39 = temp_8.w;")
-        elif line.startswith("    temp_42 = temp_28 == 9 ||"):
-            expanded.append("    temp_42 = temp_26 >= 2 && temp_26 <= 9;")
-        elif line.startswith("    temp_46 = temp_42 ? "):
+        ms = sh_re.fullmatch(line)
+        if ms:
+            expanded.append(f"    {ms[1]} = {s_var}.{ms[3]};")
+            continue
+        mc = cm_re.fullmatch(line)
+        if mc:
+            cm_var = mc[1]
+            expanded.append(f"    {cm_var} = {sm_var} >= 2 && {sm_var} <= 9;")
+            continue
+        if cm_var and not inserted_c and re.match(rf"^    temp_\d+ = {cm_var} \? ", line):
+            inserted_c = True
             expanded.extend([
                 "    // Models 2 through 9 consume custom data. Model 12 also reads raw X.",
-                "    temp_13 = vec4(0.0);",
-                "    if (temp_42 || temp_26 == 12)",
+                f"    {c_var} = vec4(0.0);",
+                f"    if ({cm_var} || {sm_var} == 12)",
                 "    {",
-                "    " + t13_line,
+                "    " + c_line,
                 "    }",
-                "    temp_14 = temp_13.x;",
-                "    temp_15 = temp_13.y;",
-                "    temp_16 = temp_13.z;",
-                line,
-            ])
-        else:
-            expanded.append(line)
+            ] + c_unpack + [line])
+            continue
+        expanded.append(line)
+    if not inserted_c:
+        raise ValueError("Failed to insert guarded custom-data fetch")
     lines = expanded
 
-    # Direct models 5|9 guards.
-    g1_a = next(i for i, l in enumerate(lines) if l == "    if (!(!temp_29))")
-    g1_b = next(i for i in range(g1_a, g1_a + 30) if lines[i] == "    if (!temp_71 && !temp_70 || temp_69)")
-    lines[g1_a:g1_b + 1] = [
-        "    // The nested model dispatch selects exactly 5 and 9.",
-        "    if (temp_26 == 5 || temp_26 == 9)",
-    ]
-    g2_a = next(i for i, l in enumerate(lines) if l == "                if (!(!temp_29))")
-    g2_b = next(i for i in range(g2_a, g2_a + 30) if lines[i] == "                if (!temp_1658 && !temp_1657 || temp_1656)")
-    lines[g2_a:g2_b + 1] = ["                if (temp_26 == 5 || temp_26 == 9)"]
-    g3_a = next(i for i in range(g2_a + 1, len(lines)) if lines[i] == "                if (!(!temp_29))")
-    g3_end = lines.index("                }", g3_a + 10)
-    g3_in = next(i for i in range(g3_a, g3_end) if "if (!temp_1670 || temp_1668)" in lines[i])
-    g3_in_end = lines.index("                    }", g3_in)
-    inner_body = dedent_block(lines[g3_in + 2:g3_in_end], -1)
-    lines[g3_a:g3_end + 1] = [
-        "                if (temp_26 == 5 || temp_26 == 9)",
-        "                {",
-    ] + inner_body + ["                }"]
+    # Direct models 5|9 guards (g1, g2, g3).
+    while True:
+        found = False
+        for i, l in enumerate(lines):
+            m = re.fullmatch(rf"( +)if \(!\(!{ge9_var}\)\)", l)
+            if not m:
+                continue
+            pad = m[1]
+            for j in range(i + 5, min(len(lines), i + 25)):
+                if re.fullmatch(rf"{pad}if \(!temp_\d+ && !temp_\d+ \|\| temp_\d+\)", lines[j]):
+                    if any(f"{sm_var} != 5;" in lines[x] for x in range(i, j)):
+                        lines[i:j + 1] = [f"{pad}if ({sm_var} == 5 || {sm_var} == 9)"]
+                        found = True
+                        break
+            if found:
+                break
+            if i + 20 < len(lines) and any(f"{sm_var} != 5;" in lines[x] for x in range(i, min(len(lines), i + 20))):
+                outer_end = lines.index(pad + "}", i + 1)
+                if outer_end + 1 < len(lines) and re.fullmatch(rf"{pad}if \(!temp_\d+ \|\| temp_\d+\)", lines[outer_end + 1]):
+                    g3_end = lines.index(pad + "}", outer_end + 2)
+                    g3_in = next(
+                        x for x in range(outer_end + 2, g3_end)
+                        if re.fullmatch(rf"{pad}    if \(!temp_\d+ \|\| temp_\d+\)", lines[x])
+                    )
+                    g3_in_end = lines.index(pad + "    }", g3_in)
+                    inner_body = dedent_block(lines[g3_in + 2:g3_in_end], -1)
+                    lines[i:g3_end + 1] = [
+                        f"{pad}if ({sm_var} == 5 || {sm_var} == 9)",
+                        f"{pad}{{",
+                    ] + inner_body + [f"{pad}}}"]
+                    found = True
+                    break
+        if not found:
+            break
 
-    # Merge the two identical projected shadow mask fetches.
-    m_if1 = next(i for i, l in enumerate(lines) if l == "        if (!temp_120)")
-    m_if2 = next(i for i in range(m_if1, m_if1 + 40) if lines[i] == "        if (temp_122)")
-    m_end2 = lines.index("        }", m_if2)
-    sh_tex = next(l.strip() for l in lines[m_if1:m_end2] if "textureLod(fp_t_cb1114128_100E0028" in l)
-    lines[m_if1:m_end2 + 1] = [
-        "        // Both paths use the same projected shadow mask at LOD zero.",
-        "        if (!temp_120 || temp_122)",
-        "        {",
-        "            " + sh_tex,
-        "            temp_124 = temp_128.x;",
-        "            temp_125 = temp_128.y;",
-        "            temp_126 = temp_128.z;",
-        "            temp_127 = temp_128.w;",
-        "        }",
-        "        temp_129 = temp_124;",
-        "        temp_130 = temp_125;",
-        "        temp_131 = temp_126;",
-        "        temp_132 = temp_127;",
-        "        temp_138 = temp_124;",
-        "        temp_139 = temp_125;",
-        "        temp_140 = temp_126;",
-        "        temp_141 = temp_127;",
-    ]
+    # Merge duplicate projected shadow mask fetches (0028 sampler).
+    sh_samp = next(
+        re.search(r"uniform sampler2D (fp_t_cb1114128_\w+0028);", l)[1]
+        for l in lines if "0028;" in l and "uniform sampler2D" in l
+    )
+    sh_idxs = [i for i, l in enumerate(lines) if sh_samp in l and "uniform" not in l]
+    if len(sh_idxs) != 2:
+        raise ValueError(f"Expected 2 projected shadow mask fetches, found {len(sh_idxs)}")
+    if lines[sh_idxs[0]].endswith(".xyzw;") and lines[sh_idxs[1]].endswith(".xyzw;"):
+        m_if1 = sh_idxs[0] - 2
+        m_if2 = sh_idxs[1] - 2
+        pad = lines[m_if1][:len(lines[m_if1]) - len(lines[m_if1].lstrip())]
+        m_end1 = lines.index(pad + "}", m_if1)
+        m_end2 = lines.index(pad + "}", m_if2)
+        c1 = re.fullmatch(rf"{pad}if \((.+)\)", lines[m_if1])[1]
+        c2 = re.fullmatch(rf"{pad}if \((.+)\)", lines[m_if2])[1]
+        sh_tex = lines[sh_idxs[0]].strip()
+        tv = sh_tex.split(" = ")[0]
+        b1_targets = [lines[sh_idxs[0] + n].strip().split(" = ")[0] for n in range(1, 5)]
+        p1_targets = [lines[m_end1 + n].strip().split(" = ")[0] for n in range(1, 5)]
+        p2_targets = [lines[m_end2 + n].strip().split(" = ")[0] for n in range(1, 5)]
+        lines[m_if1:m_end2 + 5] = (
+            [
+                f"{pad}// Both paths use the same projected shadow mask at LOD zero.",
+                f"{pad}if ({c1} || {c2})",
+                f"{pad}{{",
+                f"{pad}    {sh_tex}",
+            ]
+            + [f"{pad}    {t} = {tv}.{ch};" for t, ch in zip(b1_targets, "xyzw")]
+            + [f"{pad}}}"]
+            + [f"{pad}{p} = {t};" for p, t in zip(p1_targets, b1_targets)]
+            + [f"{pad}{p} = {t};" for p, t in zip(p2_targets, b1_targets)]
+        )
+    elif lines[sh_idxs[0]].endswith(".xzw;") and lines[sh_idxs[1]].endswith(".zw;"):
+        pad = lines[sh_idxs[1]][:len(lines[sh_idxs[1]]) - len(lines[sh_idxs[1]].lstrip())]
+        v1 = lines[sh_idxs[0]].strip().split(" = ")[0]
+        v2 = lines[sh_idxs[1]].strip().split(" = ")[0]
+        lines[sh_idxs[1]] = f"{pad}{v2} = {v1}.yz;"
+    else:
+        raise ValueError(f"Unexpected shadow mask fetch pair: {lines[sh_idxs[0]]} / {lines[sh_idxs[1]]}")
 
-    # Strip both contact-shadow raymarch loops (zero-length contact ray path).
-    cs1 = next(i for i, l in enumerate(lines) if l == "            if (!(!(intBitsToFloat(temp_188) > 0.0)))")
-    cs1_end = lines.index("            }", cs1)
-    lines[cs1 - 1:cs1_end + 1] = [
-        "            // Zero-length contact ray path. Keep projected shadow terms.",
-        "            temp_193 = 0.0;",
-    ]
-    cs2 = next(i for i, l in enumerate(lines) if l == "            if (!(!(intBitsToFloat(temp_483) > 0.0)))")
-    cs2_end = lines.index("            }", cs2)
+    # Strip both 8-tap contact-shadow raymarch loops (zero-length contact ray path).
+    depth_s = next(
+        re.search(r"uniform sampler2D (fp_t_cb1114128_1003\w+);", l)[1]
+        for l in lines if "1003" in l and "uniform sampler2D" in l
+    )
+    depth_uses = [i for i, l in enumerate(lines) if depth_s in l and "uniform" not in l]
+    groups = []
+    for ln in depth_uses:
+        if not groups or ln - groups[-1][-1] > 80:
+            groups.append([ln])
+        else:
+            groups[-1].append(ln)
+    if len(groups) != 3 or len(groups[1]) != 8 or len(groups[2]) != 8:
+        raise ValueError(f"Unexpected depth tap groups: {[len(g) for g in groups]}")
+
+    def enclosing_raymarch(grp):
+        first = grp[0]
+        inner_ind = len(lines[first]) - len(lines[first].lstrip())
+        best = None
+        for j in range(first - 1, max(0, first - 40), -1):
+            if lines[j].lstrip().startswith("if ("):
+                ind = len(lines[j]) - len(lines[j].lstrip())
+                if ind < inner_ind:
+                    pad = " " * ind
+                    end = lines.index(pad + "}", j + 1)
+                    if end > grp[-1]:
+                        best = (j, end, pad)
+        return best
+
+    cs2, cs2_end, cs2_pad = enclosing_raymarch(groups[2])
     lines[cs2:cs2_end + 1] = [
-        "            // Zero-length contact ray for the alternate shading path as well.",
+        f"{cs2_pad}// Zero-length contact ray for the alternate shading path as well.",
+    ]
+    cs1, cs1_end, cs1_pad = enclosing_raymarch(groups[1])
+    prev_m = re.fullmatch(rf"{cs1_pad}(temp_\d+) = intBitsToFloat\(temp_\d+\);", lines[cs1 - 1])
+    if not prev_m:
+        raise ValueError(f"Unexpected line before first contact raymarch: {lines[cs1 - 1]}")
+    out1_var = prev_m[1]
+    lines[cs1 - 1:cs1_end + 1] = [
+        f"{cs1_pad}// Zero-length contact ray path. Keep projected shadow terms.",
+        f"{cs1_pad}{out1_var} = 0.0;",
     ]
 
     # Flatten the 11-way nested shading-model dispatch.
-    disp_start = next(i for i, l in enumerate(lines) if l == "                if (!(!(temp_26 >= 6)))")
-    disp_end = next(i for i in range(disp_start, len(lines)) if lines[i] == "                temp_813 = false;")
-    skip_flags = {"temp_813 = true;", "temp_711 = false;", "temp_712 = false;"}
+    d7 = next(i for i, l in enumerate(lines) if f"else if (!(!({sm_var} >= 7)))" in l)
+    i_ge9_disp = next(i for i in range(d7 - 1, d7 - 400, -1) if lines[i].strip() == f"if (!(!{ge9_var}))")
+    disp_start = i_ge9_disp - 2
+    assert lines[disp_start].lstrip().startswith("if (")
+    dp = lines[disp_start][:len(lines[disp_start]) - len(lines[disp_start].lstrip())]
+    i_ge12 = next(i for i in range(i_ge9_disp, i_ge9_disp + 15) if f"{sm_var} >= 12;" in lines[i])
+    flag_a = lines[i_ge12 + 1].strip().split(" = ")[0]
+    flag_b = lines[i_ge12 + 4].strip().split(" = ")[0]
+    ge6_end = lines.index(dp + "}", disp_start + 1)
+    m_after = re.fullmatch(rf"{dp}if \(!(temp_\d+) \|\| {flag_b} \|\| {flag_a}\)", lines[ge6_end + 1])
+    if not m_after:
+        raise ValueError(f"Unexpected dispatch continuation: {lines[ge6_end + 1]}")
+    done_flag = m_after[1]
+    after_end = lines.index(dp + "}", ge6_end + 2)
+    disp_end = after_end + 1 if (after_end + 1 < len(lines) and lines[after_end + 1] == f"{dp}{done_flag} = false;") else after_end
+    skip_flags = {f"{done_flag} = true;", f"{flag_a} = false;", f"{flag_b} = false;"}
 
     def block_body(open_idx, pad):
         end = lines.index(pad + "}", open_idx + 1)
         return [l for l in lines[open_idx + 2:end] if l.strip() not in skip_flags]
 
-    m9_i = next(i for i in range(disp_start, disp_end) if lines[i] == "                        else")
-    m9_body = dedent_block(block_body(m9_i, "                        "), -2)
-    m8_i = next(i for i in range(disp_start, disp_end) if lines[i] == "                        if (!(!(temp_26 >= 8)))")
-    m8_body = dedent_block(block_body(m8_i, "                        "), -2)
-    m7_i = lines.index("                        }", m8_i) + 1
-    assert lines[m7_i] == "                        else"
-    m7_body = dedent_block(block_body(m7_i, "                        "), -2)
-    m6_i = next(i for i in range(m7_i, disp_end) if lines[i] == "                    else")
-    m6_body = dedent_block(block_body(m6_i, "                    "), -1)
-    m5_i = next(i for i in range(m6_i, disp_end) if lines[i] == "                            if (!(!(temp_26 >= 5)))")
-    m5_body = dedent_block(block_body(m5_i, "                            "), -3)
-    m4_i = lines.index("                            }", m5_i) + 1
-    assert lines[m4_i] == "                            else"
-    m4_body = dedent_block(block_body(m4_i, "                            "), -3)
-    m3_i = next(i for i in range(m4_i, disp_end) if lines[i] == "                        else")
-    m3_body = dedent_block(block_body(m3_i, "                        "), -2)
-    m0_i = next(i for i in range(m3_i, disp_end) if lines[i] == "                            if ((!(!temp_1466) || temp_712) && !temp_711)")
-    m0_body = dedent_block(block_body(m0_i, "                            "), -3)
-    m1_i = lines.index("                            }", m0_i) + 1
-    assert lines[m1_i] == "                            else"
-    m1_body = dedent_block(block_body(m1_i, "                            "), -3)
-    m2_i = next(i for i in range(m1_i, disp_end) if lines[i] == "                        else")
-    m2_body = dedent_block(block_body(m2_i, "                        "), -2)
+    p1, p2, p3 = dp + "    ", dp + "        ", dp + "            "
+    m9_i = next(i for i in range(i_ge9_disp, d7) if lines[i] == p2 + "else")
+    m9_body = dedent_block(block_body(m9_i, p2), -2)
+    m8_i = next(i for i in range(d7, ge6_end) if lines[i] == f"{p2}if (!(!({sm_var} >= 8)))")
+    m8_body = dedent_block(block_body(m8_i, p2), -2)
+    m7_i = lines.index(p2 + "}", m8_i) + 1
+    assert lines[m7_i] == p2 + "else"
+    m7_body = dedent_block(block_body(m7_i, p2), -2)
+    m6_i = next(i for i in range(m7_i, ge6_end) if lines[i] == p1 + "else")
+    m6_body = dedent_block(block_body(m6_i, p1), -1)
+    m5_i = next(i for i in range(ge6_end, after_end) if lines[i] == f"{p3}if (!(!({sm_var} >= 5)))")
+    m5_body = dedent_block(block_body(m5_i, p3), -3)
+    m4_i = lines.index(p3 + "}", m5_i) + 1
+    assert lines[m4_i] == p3 + "else"
+    m4_body = _split_rectlight_m4(dedent_block(block_body(m4_i, p3), -3))
+    m3_i = next(i for i in range(m4_i, after_end) if lines[i] == p2 + "else")
+    m3_body = dedent_block(block_body(m3_i, p2), -2)
+    m0_i = next(
+        i for i in range(m3_i, after_end)
+        if re.fullmatch(rf"{p3}if \(\(!\(!temp_\d+\) \|\| {flag_b}\) && !{flag_a}\)", lines[i])
+    )
+    m0_body = dedent_block(block_body(m0_i, p3), -3)
+    m1_i = lines.index(p3 + "}", m0_i) + 1
+    assert lines[m1_i] == p3 + "else"
+    m1_body = dedent_block(block_body(m1_i, p3), -3)
+    m2_i = next(i for i in range(m1_i, after_end) if lines[i] == p2 + "else")
+    m2_body = dedent_block(block_body(m2_i, p2), -2)
 
     flat = (
-        ["                // Dispatch the four-bit shading model directly. Models 10 and 11 use model 1 lighting.",
-         "                if (temp_26 == 1 || temp_26 == 10 || temp_26 == 11)", "                {"] + m1_body
-        + ["                }", "                else if (temp_26 == 2)", "                {"] + m2_body
-        + ["                }", "                else if (temp_26 == 3)", "                {"] + m3_body
-        + ["                }", "                else if (temp_26 == 4)", "                {"] + m4_body
-        + ["                }", "                else if (temp_26 == 5)", "                {"] + m5_body
-        + ["                }", "                else if (temp_26 == 6)", "                {"] + m6_body
-        + ["                }", "                else if (temp_26 == 7)", "                {"] + m7_body
-        + ["                }", "                else if (temp_26 == 8)", "                {"] + m8_body
-        + ["                }", "                else if (temp_26 == 9)", "                {"] + m9_body
-        + ["                }", "                else", "                {"] + m0_body
-        + ["                }"]
+        [f"{dp}// Dispatch the four-bit shading model directly. Models 10 and 11 use model 1 lighting.",
+         f"{dp}if ({sm_var} == 1 || {sm_var} == 10 || {sm_var} == 11)", f"{dp}{{"] + m1_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 2)", f"{dp}{{"] + m2_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 3)", f"{dp}{{"] + m3_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 4)", f"{dp}{{"] + m4_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 5)", f"{dp}{{"] + m5_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 6)", f"{dp}{{"] + m6_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 7)", f"{dp}{{"] + m7_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 8)", f"{dp}{{"] + m8_body
+        + [f"{dp}}}", f"{dp}else if ({sm_var} == 9)", f"{dp}{{"] + m9_body
+        + [f"{dp}}}", f"{dp}else", f"{dp}{{"] + m0_body
+        + [f"{dp}}}"]
     )
     lines[disp_start:disp_end + 1] = flat
+    lines = [l for l in lines if l.strip() != f"{done_flag} = false;"]
 
     return dead_temp_elim(auto_fuse_predicates(lines))
 
@@ -1018,10 +1244,88 @@ def gbuffer_fast(source):
     return dead_temp_elim(delay_light_volume(fold_decals(source)))
 
 
+def gbuffer_fast_emissive(source):
+    """Optimize 4bfb6e7c1f3af79d: collapse the nested mask-7 DBuffer diamond into one
+    guarded branch, hoist pre-decal fma emissive inputs, rematerialize tail screen coords,
+    and delay volumetric lightmap SH3 pairs (64->55 GPR, 32->36 warps, 0 spill)."""
+    lines = source.copy()
+
+    # Move the decal-presence texelFetch into the decal branch so it does not span material math.
+    i_t17 = next(i for i, l in enumerate(lines) if l == "    temp_17 = temp_8;")
+    i_t18 = next(i for i, l in enumerate(lines) if l == "    temp_18 = temp_17;")
+    lines[i_t17:i_t18 + 1] = []
+
+    # Remove the dead `temp_125` branch: all non-decal paths assign 0x3F800000 to temp_344.
+    i_125 = next(
+        i for i, l in enumerate(lines)
+        if l == "    if (!temp_7)" and lines[i + 2].strip() == "temp_125 = 0x3F800000;"
+    )
+    lines[i_125:i_125 + 4] = []
+
+    # Collapse the nested (!temp_7) / (!temp_223) / mask-7 DBuffer block into one branch.
+    i_a = next(i for i, l in enumerate(lines) if l == "    temp_199 = temp_190;")
+    i_b = next(i for i, l in enumerate(lines) if l == "    temp_344 = temp_204;")
+    lines[i_a:i_b + 1] = [
+        "    // Fold the guaranteed mask-7 DBuffer decal block into a single guarded branch.",
+        "    temp_336 = temp_144;",
+        "    temp_337 = temp_135;",
+        "    temp_338 = temp_143;",
+        "    temp_339 = 0.0;",
+        "    temp_340 = temp_195;",
+        "    temp_341 = temp_173;",
+        "    temp_342 = temp_196;",
+        "    temp_343 = temp_197;",
+        "    temp_344 = 0x3F800000;",
+        "    if (0.0 < fp_c4.data[20].x && 0.0 < fp_c3.data[195].w && floatBitsToInt(texelFetch(fp_t_cb16_38, ivec2(int(trunc(gl_FragCoord.x)), int(trunc(gl_FragCoord.y))), 0).x) != 0)",
+        "    {",
+        "        precise float du = fma(fma(gl_FragCoord.x + (-(fp_c3.data[129].x)), fp_c3.data[130].z, -0.5) * 2.0, fp_c3.data[66].x, fp_c3.data[66].w);",
+        "        precise float dv = fma(fma(gl_FragCoord.y + (-(fp_c3.data[129].y)), fp_c3.data[130].w, -0.5) * -2.0, fp_c3.data[66].y, fp_c3.data[66].z);",
+        "        temp_271 = textureLod(fp_t_cb1114128_10140030, vec2(du, dv), 0.0).xyzw;",
+        "        temp_323 = fma(temp_135, temp_271.w, fma(temp_271.y, 2.0, -1.00392163));",
+        "        temp_324 = fma(temp_143, temp_271.w, fma(temp_271.x, 2.0, -1.00392163));",
+        "        temp_325 = fma(temp_144, temp_271.w, fma(temp_271.z, 2.0, -1.00392163));",
+        "        temp_326 = inversesqrt(fma(temp_325, temp_325, fma(temp_324, temp_324, temp_323 * temp_323)));",
+        "        temp_336 = temp_325 * temp_326;",
+        "        temp_337 = temp_323 * temp_326;",
+        "        temp_338 = temp_324 * temp_326;",
+        "        temp_288 = textureLod(fp_t_cb1114128_1014002C, vec2(du, dv), 0.0).xyzw;",
+        "        temp_340 = fma(temp_195, temp_288.w, temp_288.x);",
+        "        temp_342 = fma(temp_196, temp_288.w, temp_288.y);",
+        "        temp_343 = fma(temp_197, temp_288.w, temp_288.z);",
+        "        temp_297 = textureLod(fp_t_cb1114128_10140034, vec2(du, dv), 0.0).xyzw;",
+        "        temp_339 = temp_297.y;",
+        "        temp_341 = fma(temp_173, temp_297.w, temp_297.x);",
+        "        temp_344 = floatBitsToInt(temp_297.z + temp_297.w);",
+        "    }",
+    ]
+
+    # Hoist pre-decal emissive intermediates so delay_light_volume collapses em_x/y/z before decals.
+    hoist_vars = {"temp_349", "temp_373", "temp_374", "temp_375", "temp_377", "temp_378"}
+    hoisted, kept = [], []
+    for line in lines:
+        m = re.match(r"^    (temp_\d+) = ", line)
+        if m and m[1] in hoist_vars:
+            hoisted.append(line)
+        else:
+            kept.append(line)
+    anchor = next(i for i, l in enumerate(kept) if l.startswith("    temp_198 = "))
+    kept[anchor + 1:anchor + 1] = hoisted
+
+    # Rematerialize tail dither screen coords directly from gl_FragCoord.
+    for idx, line in enumerate(kept):
+        if line.startswith("    temp_376 = temp_1 *"):
+            kept[idx] = re.sub(r"\btemp_1\b", "gl_FragCoord.y", line)
+        elif line.startswith("    temp_379 = temp_0 *"):
+            kept[idx] = re.sub(r"\btemp_0\b", "gl_FragCoord.x", line)
+
+    return dead_temp_elim(delay_light_volume(kept))
+
+
 # --- 41-post -----------------------------------------------------------------
 
 def post_radial(source):
-    """Build a bounded <=7x7 box-filter radial blur using the shader's static sampler."""
+    """Build a bounded <=7x7 box-filter radial blur using the shader's static sampler,
+    anchored to the post-TAAU viewport (fp_c3.data[0..1]) so DynamicRes < 100% never clips."""
     main_idx = source.index("void main()")
     sampler = next(
         re.search(r"uniform sampler2D (\w+);", line)[1]
@@ -1041,13 +1345,17 @@ def post_radial(source):
 
     params = "fp_c5.data[0]"
     origin, viewport = "fp_c3.data[0]", "fp_c3.data[1]"
-    precise("vec2", "center", "gl_FragCoord.xy * fp_c4.data[132].zw")
+    emit(1, "// Use the post-TAAU viewport transform (fp_c3.data[0..1]) rather than pre-upscale")
+    emit(1, "// fp_c4 ViewSize/BufferSize so DynamicRes < 100% does not clip the Town Map.")
+    precise("vec2", "pixel", f"gl_FragCoord.xy - vec2(floatBitsToUint({viewport}.xy))")
+    precise("vec2", "uv", f"fma(pixel * {viewport}.zw, {origin}.zw, {origin}.xy)")
+    precise("vec2", "center", "uv")
     emit(1, f"int radius = max(0, int({params}.x));")
     emit(1, "// Keep small kernels intact. Sample larger boxes at equal-area cell centers.")
     emit(1, "int width = radius * 2 + 1;")
     emit(1, "int side = radius < 2 ? width : min(radius + 1, 7);")
     precise("float", "stepSize", "float(width) / float(side)")
-    precise("vec2", "delta", "stepSize * fp_c4.data[130].zw")
+    precise("vec2", "delta", f"stepSize * ({viewport}.zw * {origin}.zw)")
     precise("vec2", "start", "fma(vec2(-0.5 * float(side - 1)), delta, center)")
     precise("vec3", "sum", "vec3(0.0)")
     emit(1, "int count = 0;")
@@ -1067,8 +1375,6 @@ def post_radial(source):
     emit(2, "}")
     emit(1, "}")
     lines.append("")
-    precise("vec2", "pixel", f"gl_FragCoord.xy - vec2(floatBitsToUint({viewport}.xy))")
-    precise("vec2", "uv", f"fma(pixel * {viewport}.zw, {origin}.zw, {origin}.xy)")
     precise("vec3", "sharp", sample("uv"))
     precise("vec3", "blur", "count > 0 ? sum / float(count) : sharp")
     precise("vec2", "offset", f"fma(pixel, {viewport}.zw, vec2(-0.5))")
@@ -1158,6 +1464,41 @@ def trans_forward(source):
     return dead_temp_elim(auto_fuse_predicates(lines, only_vars={"temp_178", "temp_530", "temp_489"}))
 
 
+# --- 43-outline-opt ----------------------------------------------------------
+
+def outline_fast(source):
+    """Guard character-only GBuffer fetches (1008000C, 10080010 + sqrt/rcp) and
+    shading-model attenuation under `temp_10 != 0.0` (100% bit-exact; skips 2 full-720p
+    fetches + sqrt/rcp on ~85% non-character pixels)."""
+    lines = source.copy()
+    i_t7 = next(i for i, l in enumerate(lines) if l.startswith("    temp_7 = textureLod(fp_t_cb1114128_1008000C,"))
+    t7_line = lines.pop(i_t7)
+    i_t21 = next(i for i, l in enumerate(lines) if l.startswith("    temp_21 = 1.0 / max(sqrt(textureLod(fp_t_cb1114128_10080010,"))
+    t21_line = lines.pop(i_t21)
+    i_t32 = next(i for i, l in enumerate(lines) if l.startswith("    temp_32 = "))
+    atten_expr = (
+        "fma((-(temp_10)), clamp(0.0 + ((int(uint(max(roundEven(temp_7.y * 255.0), 0.0))) & 15) != 9"
+        " ? temp_7.x * 100.0 : 0.0), 0.0, 1.0), 1.0)"
+    )
+    if atten_expr not in lines[i_t32]:
+        raise ValueError("Expected outline attenuation expression not found in temp_32")
+    lines[i_t32] = lines[i_t32].replace(atten_expr, "outlineAtten")
+
+    i_t10 = next(i for i, l in enumerate(lines) if l.startswith("    temp_10 = "))
+    lines[i_t10 + 1:i_t10 + 1] = [
+        "    // temp_7 and temp_21 only affect character/outline pixels where temp_10 != 0.0 (~10-15% of screen).",
+        "    precise float outlineAtten = 1.0;",
+        "    temp_21 = 1.0;",
+        "    if (temp_10 != 0.0)",
+        "    {",
+        "    " + t7_line,
+        f"        outlineAtten = {atten_expr};",
+        "    " + t21_line,
+        "    }",
+    ]
+    return dead_temp_elim(lines)
+
+
 # --- Rule table pinned to upstream v0.1.6 o2n_xlate .glsl.gz digests ---------
 
 RULES = {
@@ -1168,6 +1509,10 @@ RULES = {
     ("da326343f500e654", "@reflect:lite"): ("0520a305805ce17b", environment_lite),
     ("b6e377d0c80a4e27", "@reflect:lite"): ("cae31db26dd02a57", capture_lite),
     ("39b62a40972f6449", "@contact:off"): ("40052ef815202b36", contact_off),
+    ("4ebcf1b0b0518298", "@contact:off"): ("38e2195b4b22d26f", contact_off),
+    ("1d0189ca6055f8c3", "@contact:off"): ("b72010dee96d0b15", contact_off),
+    ("48a869d61415829c", "@contact:off"): ("a052e05ca37a316d", contact_off),
+    ("782c0dcc3f28ac22", "@contact:off"): ("5335f474ea8f6a5d", contact_off),
     ("6bf33af0477f3794", "@gbuffer:fast"): ("331786697fe9a23f", gbuffer_fast),
     ("afd5f7755056f439", "@gbuffer:fast"): ("39f62955e92139ba", gbuffer_fast),
     ("63a2433aa3299044", "@gbuffer:fast"): ("8d6b40439898cedb", gbuffer_fast),
@@ -1184,17 +1529,31 @@ RULES = {
     ("709da21456d34456", "@gbuffer:fast"): ("fe511edd26020ac9", gbuffer_fast),
     ("2d765114092d72c5", "@gbuffer:fast"): ("ad0c672dd78b2d66", gbuffer_fast),
     ("da8c17ddd43b565e", "@gbuffer:fast"): ("a4a36fefc8ae9f66", gbuffer_fast),
+    ("2084f5be39893a33", "@gbuffer:fast"): ("10da7a56c80a0c50", gbuffer_fast),
+    ("ff38f585d7516289", "@gbuffer:fast"): ("7186b25c5be6709a", gbuffer_fast),
+    ("a7e9cc40a810fae8", "@gbuffer:fast"): ("10ea1ab22d776642", gbuffer_fast),
+    ("263ec44c9405a6fa", "@gbuffer:fast"): ("0c26e05b7fe3ccff", gbuffer_fast),
+    ("e18717a7fe48ec07", "@gbuffer:fast"): ("99babe1271167c04", gbuffer_fast),
+    ("2bd5ae6ff3838830", "@gbuffer:fast"): ("d801e2fd9b9b3fed", gbuffer_fast),
+    ("946c44dea9201328", "@gbuffer:fast"): ("4f26db5beca7b327", gbuffer_fast),
+    ("37ae39a92967a8d3", "@gbuffer:fast"): ("d5c22f405a1a6064", gbuffer_fast),
+    ("e521a741103eea49", "@gbuffer:fast"): ("79ab7cad6aa03575", gbuffer_fast),
+    ("55ef5c4ef74af2a4", "@gbuffer:fast"): ("7de96512f908cb84", gbuffer_fast),
+    ("9f7995f7c531383e", "@gbuffer:fast"): ("4fbd65007e5b1611", gbuffer_fast),
+    ("35ca84ba425b9dfe", "@gbuffer:fast"): ("568fbc5f5b37310d", gbuffer_fast),
+    ("4bfb6e7c1f3af79d", "@gbuffer:fast"): ("1c55bb776c5e9651", gbuffer_fast_emissive),
     ("33ee9bcf486c6486", "@post:fast"): ("d7c2cc307062cc44", post_radial),
     ("dacb8f20ed83dced", "@trans:fast"): ("e231ebf1f9e4d5a8", trans_fog),
     ("15a98045e53ece7a", "@trans:fast"): ("0f8f8c417e10403b", trans_forward),
     ("58d85cfb7568f846", "@trans:fast"): ("e3e161ae2763eaa8", trans_forward),
+    ("0b0dcd934d3ee178", "@outline:fast"): ("7d84874709ecdd7c", outline_fast),
 }
 
 
 def swaps():
     """Use the profile patch files as the sole authority for destination hashes."""
     for path in sorted((PROFILE / "patches").glob("*.ini")):
-        if "37" <= path.name[:2] <= "42":
+        if "37" <= path.name[:2] <= "43":
             for line in path.read_text(encoding="utf-8").splitlines():
                 if line.lstrip().startswith("shader_swap"):
                     option, key, destination = line.split("=", 1)[1].split()[:3]

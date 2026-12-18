@@ -17,8 +17,9 @@ Switch 1 is missing and converts the game's shaders for its GPU.
 - Fast Fusion
 - Donkey Kong Bananza (experimental, needs overclocking)
 - Mewgenics (experimental)
-- Persona 3 Reload (experimental, needs overclocking — includes beginner
-  Setup Wizard GUI in
+- Persona 3 Reload (experimental, needs overclocking — 46 custom Switch 1
+  shader swaps, turbo Maxwell `o2n-uam`, hardware tiled caching, boot rewrite
+  cache, and beginner Setup Wizard GUI in
   [Releases](https://github.com/sakata32/Ounce2NX-p3r/releases); see
   [games/p3r/README.md](games/p3r/README.md) for handheld and charging/docked
   clocks)
@@ -118,13 +119,16 @@ Nintendo. Game names belong to their owners.
 ## Credits
 
 - [Ounce2NX](https://github.com/traumzip/Ounce2NX): upstream Switch 2 -> Switch 1
-  compatibility runtime, shader pipeline, and desktop app
+  compatibility runtime, shader pipeline, desktop app, and upstream PR ecosystem
 - [arthur-moebios/Ounce2NX](https://github.com/arthur-moebios/Ounce2NX): upstream
-  `uam` bound `SUATOM`, descriptor safety, compute constant ring aging, bitmap
-  texture slot allocator, and expandable GPU span index PRs
-- [P4rfa1t/Ounce2NX](https://github.com/P4rfa1t/Ounce2NX) (MIT): Persona 3
-  Reload fragment shader optimization techniques, `prepare_shaders.py` /
-  `--swap-pack` workflow design, and SageNVN GPU timestamp timeout code cave
+  `uam` bound `SUATOM`, `cpu_boost_mode`, descriptor safety, compute constant
+  ring aging, bitmap texture slot allocator, expandable GPU span index, and
+  GPU-arena fallback PRs
+- [P4rfa1t/Ounce2NX](https://github.com/P4rfa1t/Ounce2NX) (MIT): Maxwell
+  `o2n-uam` backend optimization passes & `--batch` mode, Persona 3 Reload
+  fragment shader optimization techniques, `prepare_shaders.py` / `--swap-pack`
+  workflow design, SageNVN GPU timestamp timeout code cave, and boot
+  rewrite-cache / hook-catalog PRs
 - [devkitPro](https://devkitpro.org/), [libnx](https://github.com/switchbrew/libnx),
   deko3d and uam: toolchain, system library and graphics
 - [nxnative](https://github.com/seedds/nxnative): the video decoder

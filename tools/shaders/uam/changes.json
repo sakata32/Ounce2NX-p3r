@@ -100,6 +100,10 @@
       "rule": [
         {"glsl": "imageAtomic"}
       ]
+    },
+    {
+      "id": "e0c5d308cdebcb80",
+      "what": "Maxwell GM20B backend turbo passes (preserving bound SUATOM): scoreboard barrier sharing (o2nInsertBarriers, O2N_UAM_OLD_BARS=1 opt-out), post-RA load/texture latency hiding (o2nSchedule, O2N_UAM_NO_TEXSCHED=1 opt-out), pressure-aware rematerialization and CSE/IPA gating (o2nPressure/o2nRematerialize, O2N_UAM_NO_REMAT=1 opt-out), MaxUnrollIterations=16 cost cap (O2N_UAM_OLD_UNROLL=1 opt-out), persistent --batch mode, O(N log N) min-heap TGSI temp rename, and batch memory-leak fixes. Every shader is compiled again because backend scheduling and allocation can change any stage."
     }
   ]
 }

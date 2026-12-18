@@ -1,5 +1,5 @@
 diff --git a/mesa-imported/codegen/nv50_ir.cpp b/mesa-imported/codegen/nv50_ir.cpp
-index a7adec0..64edd0a 100644
+index a7adec0..04d2801 100644
 --- a/mesa-imported/codegen/nv50_ir.cpp
 +++ b/mesa-imported/codegen/nv50_ir.cpp
 @@ -59,7 +59,7 @@ Modifier Modifier::operator*(const Modifier m) const
@@ -31,7 +31,7 @@ index a7adec0..64edd0a 100644
  } // namespace nv50_ir
  
  extern "C" {
-@@ -1207,8 +1211,62 @@ nv50_ir_init_prog_info(struct nv50_ir_prog_info *info)
+@@ -1207,8 +1211,76 @@ nv50_ir_init_prog_info(struct nv50_ir_prog_info *info)
     info->io.backFaceColor[0] = info->io.backFaceColor[1] = 0xff;
  }
  
@@ -46,6 +46,15 @@ index a7adec0..64edd0a 100644
 +      gprs = 4;
 +   int warps = 16384 / (((gprs + 7) & ~7) * 32);
 +   return 4 * (warps < 16 ? warps : 16);
++}
++
++void
++nv50_ir_free_binary(const struct nv50_ir_prog_info *info)
++{
++   FREE(info->bin.code);
++   FREE(info->bin.syms);
++   FREE(info->bin.relocData);
++   FREE(info->bin.fixupData);
 +}
 +
 +static int o2nGenerateCode(struct nv50_ir_prog_info *info);
@@ -73,19 +82,24 @@ index a7adec0..64edd0a 100644
 +   int ret2 = o2nGenerateCode(info);
 +   nv50_ir::o2nNoShareMerges = false;
 +   if (ret2 < 0) {
++      nv50_ir_free_binary(info);
 +      *info = first;
 +      return ret;
 +   }
-+   if (ret < 0)
++   if (ret < 0) {
++      nv50_ir_free_binary(&first);
 +      return ret2;
++   }
 +   const unsigned tls1 = first.bin.tlsSpace, tls2 = info->bin.tlsSpace;
 +   const int w1 = o2nWarps(&first), w2 = o2nWarps(info);
 +   const bool keepFirst = tls1 != tls2 ? tls1 < tls2 :
 +      w1 != w2 ? w1 > w2 : first.bin.codeSize <= info->bin.codeSize;
 +   if (keepFirst) {
++      nv50_ir_free_binary(info);
 +      *info = first;
 +      return ret;
 +   }
++   nv50_ir_free_binary(&first);
 +   return ret2;
 +}
 +
@@ -95,7 +109,7 @@ index a7adec0..64edd0a 100644
     int ret = 0;
  
 diff --git a/mesa-imported/codegen/nv50_ir.h b/mesa-imported/codegen/nv50_ir.h
-index 337aedc..31757fa 100644
+index 337aedc..5fa5c6f 100644
 --- a/mesa-imported/codegen/nv50_ir.h
 +++ b/mesa-imported/codegen/nv50_ir.h
 @@ -633,8 +633,46 @@ public:
@@ -159,11 +173,40 @@ index 337aedc..31757fa 100644
     typedef std::list<ValueDef *>::iterator DefIterator;
     typedef std::list<ValueDef *>::const_iterator DefCIterator;
  
+@@ -1204,6 +1242,7 @@ public:
+    bool setExit(BasicBlock *);
+ 
+    unsigned int orderInstructions(ArrayList&);
++   bool o2nPressure(std::vector<int> &, ArrayList &);
+ 
+    inline void add(BasicBlock *bb, int& id) { allBBlocks.insert(bb, id); }
+    inline void add(Instruction *insn, int& id) { allInsns.insert(insn, id); }
+diff --git a/mesa-imported/codegen/nv50_ir_driver.h b/mesa-imported/codegen/nv50_ir_driver.h
+index 79decf3..f0a38c7 100644
+--- a/mesa-imported/codegen/nv50_ir_driver.h
++++ b/mesa-imported/codegen/nv50_ir_driver.h
+@@ -206,6 +206,8 @@ extern "C" {
+ 
+ extern int nv50_ir_generate_code(struct nv50_ir_prog_info *);
+ 
++extern void nv50_ir_free_binary(const struct nv50_ir_prog_info *info);
++
+ extern void nv50_ir_relocate_code(void *relocData, uint32_t *code,
+                                   uint32_t codePos,
+                                   uint32_t libPos,
 diff --git a/mesa-imported/codegen/nv50_ir_emit_gm107.cpp b/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
-index 04717c8..9c7b9bc 100644
+index 04717c8..e0eeb65 100644
 --- a/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
 +++ b/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
-@@ -3291,6 +3291,20 @@ CodeEmitterGM107::emitSULDx()
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "codegen/nv50_ir_target_gm107.h"
++#include <bitset>
+ 
+ //#define GM107_DEBUG_SCHED_DATA
+ 
+@@ -3291,6 +3292,20 @@ CodeEmitterGM107::emitSULDx()
        emitField(0x34, 1, 1);
     emitSUTarget();
  
@@ -184,7 +227,7 @@ index 04717c8..9c7b9bc 100644
     switch (insn->dType) {
     case TYPE_S8:   type = 1; break;
     case TYPE_U16:  type = 2; break;
-@@ -3315,13 +3329,20 @@ CodeEmitterGM107::emitSUREDx()
+@@ -3315,13 +3330,20 @@ CodeEmitterGM107::emitSUREDx()
  {
     const TexInstruction *insn = this->insn->asTex();
     uint8_t type = 0, subOp;
@@ -208,7 +251,7 @@ index 04717c8..9c7b9bc 100644
        emitField(0x34, 1, 1);
     emitSUTarget();
  
-@@ -3345,13 +3366,16 @@ CodeEmitterGM107::emitSUREDx()
+@@ -3345,13 +3367,16 @@ CodeEmitterGM107::emitSUREDx()
        subOp = insn->subOp;
     }
  
@@ -227,7 +270,15 @@ index 04717c8..9c7b9bc 100644
  }
  
  /*******************************************************************************
-@@ -4119,7 +4143,13 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
+@@ -3878,6 +3903,7 @@ private:
+    };
+ 
+    bool insertBarriers(BasicBlock *);
++   bool o2nInsertBarriers(BasicBlock *); // Ounce2NX change
+ 
+    bool doesInsnWriteTo(const Instruction *insn, const Value *val) const;
+    Instruction *findFirstUse(const Instruction *) const;
+@@ -4119,7 +4145,13 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
     if (delay <= GM107_MIN_ISSUE_DELAY && (wr & rd) != 7) {
        // Barriers take one additional clock cycle to become active on top of
        // the clock consumed by the instruction producing it.
@@ -242,6 +293,341 @@ index 04717c8..9c7b9bc 100644
           delay = 0x2;
        } else {
           int wt = getWtDepBar(next);
+@@ -4298,6 +4330,114 @@ SchedDataCalculatorGM107::findFirstDef(const Instruction *bari) const
+    return NULL;
+ }
+ 
++// Ounce2NX change: see insertBarriers.
++bool
++SchedDataCalculatorGM107::o2nInsertBarriers(BasicBlock *bb)
++{
++   const int NONE = 0x7fffffff;
++   // per barrier: whether something is in flight on it, and the serial of the
++   // first instruction that has to wait for it (NONE: none in this block)
++   bool used[6] = { false, false, false, false, false, false };
++   int first[6] = { NONE, NONE, NONE, NONE, NONE, NONE };
++   // how many are in flight on it: the width of the hardware's counters is not
++   // documented, so at CAP the next one waits for them first
++   const int CAP = 32;
++   int count[6] = { 0, 0, 0, 0, 0, 0 };
++   Instruction *insn, *next;
++
++   int n = 0;
++   for (insn = bb->getEntry(); insn != NULL; insn = insn->next)
++      insn->serial = n++;
++
++   for (insn = bb->getEntry(); insn != NULL; insn = next) {
++      next = insn->next;
++
++      for (int b = 0; b < 6; ++b) {
++         if (used[b] && insn->serial >= first[b]) {
++            emitWtDepBar(insn, b);
++            used[b] = false;
++            first[b] = NONE;
++            count[b] = 0;
++         }
++      }
++
++      const bool need_wr_bar = needWrDepBar(insn);
++      const bool need_rd_bar = needRdDepBar(insn);
++      const Instruction *usei = need_wr_bar ? findFirstUse(insn) : NULL;
++
++      if (need_wr_bar) {
++         const int use = usei ? usei->serial : NONE;
++         int id = -1;
++         if (use == NONE) {
++            // with the others no one in this block reads
++            for (int b = 0; b < 5; ++b)
++               if (used[b] && first[b] == NONE)
++                  id = b;
++         }
++         for (int b = 0; b < 5 && id < 0; ++b)
++            if (!used[b])
++               id = b;
++         if (id < 0) {
++            // the next first reader at or after this one's: what is already
++            // in flight there was issued earlier, so the wait gets no longer
++            for (int b = 0; b < 5; ++b)
++               if (first[b] >= use && (id < 0 || first[b] < first[id]))
++                  id = b;
++         }
++         if (id < 0) {
++            for (int b = 0; b < 5; ++b)
++               if (id < 0 || first[b] > first[id])
++                  id = b;
++         }
++         if (count[id] >= CAP) {
++            emitWtDepBar(insn, id);
++            first[id] = NONE;
++            count[id] = 0;
++         }
++         used[id] = true;
++         ++count[id];
++         first[id] = MIN2(first[id], use);
++         emitWrDepBar(insn, id);
++      }
++
++      if (need_rd_bar) {
++         const Instruction *defi = findFirstDef(insn);
++         if (usei && defi && usei->serial <= defi->serial)
++            continue;
++         // nothing in this block overwrites the sources: the next block waits
++         // on every barrier, so one is still needed
++         if (count[5] >= CAP) {
++            emitWtDepBar(insn, 5);
++            first[5] = NONE;
++            count[5] = 0;
++         }
++         used[5] = true;
++         ++count[5];
++         first[5] = MIN2(first[5], defi ? defi->serial : NONE);
++         emitRdDepBar(insn, 5);
++      }
++   }
++
++   // Remove unnecessary barrier waits.
++   BitSet alive_bars(6, 1);
++   for (insn = bb->getEntry(); insn != NULL; insn = insn->next) {
++      const int wr = getWrDepBar(insn), rd = getRdDepBar(insn), wt = getWtDepBar(insn);
++      for (int idx = 0; idx < 6; ++idx) {
++         if (!(wt & (1 << idx)))
++            continue;
++         if (!alive_bars.test(idx))
++            insn->sched &= ~(1 << (11 + idx));
++         else
++            alive_bars.clr(idx);
++      }
++      if (wr < 6)
++         alive_bars.set(wr);
++      if (rd < 6)
++         alive_bars.set(rd);
++   }
++   return true;
++}
++
+ // Dependency barriers:
+ // This pass is a bit ugly and could probably be improved by performing a
+ // better allocation.
+@@ -4307,6 +4447,17 @@ SchedDataCalculatorGM107::findFirstDef(const Instruction *bari) const
+ bool
+ SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
+ {
++   // Ounce2NX change: a better allocation. Barriers are counters, so several
++   // instructions in flight may share one; a wait then waits for all of them.
++   // The old code (below) lost the barrier of every result first read in
++   // another block until the end of this one, then gave barrier 5 to both the
++   // write and the read side of everything else: a run of loads whose address
++   // registers are reused waited for each load's data before the next one.
++   // Here barrier 5 is for reads only (they end soon after issue), results
++   // not read in this block share one barrier, and a write that finds none
++   // free shares the one whose first reader comes next at or after its own.
++   if (!getenv("O2N_UAM_OLD_BARS"))
++      return o2nInsertBarriers(bb);
+    std::list<LiveBarUse> live_uses;
+    std::list<LiveBarDef> live_defs;
+    Instruction *insn, *next;
+@@ -4415,11 +4566,201 @@ SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
+    return true;
+ }
+ 
++// Post-RA, before orderInstructions assigns the serials used by barriers.
++// Only move through explicitly known ALU. All memory operations retain their
++// relative order. Unknown instructions (including quad operations) end a run.
++struct O2nIssue {
++   typedef std::bitset<264> Regs;
++   Instruction *insn;
++   Regs reads, writes;
++   bool load;
++
++   static bool mark(Regs &set, Value *v) {
++      if (v->inFile(FILE_IMMEDIATE) || v->inFile(FILE_MEMORY_CONST) ||
++          v->inFile(FILE_MEMORY_GLOBAL))
++         return true;
++      const int id = v->rep()->reg.data.id;
++      switch (v->reg.file) {
++      case FILE_GPR:
++         if (id < 0 || id > 255)
++            return false;
++         if (id != 255)
++            for (int n = 0; n < (v->reg.size + 3) / 4; ++n) {
++               if (id + n >= 255)
++                  return false;
++               set.set(id + n);
++            }
++         break;
++      case FILE_PREDICATE:
++         if (id < 0 || id > 7)
++            return false;
++         set.set(256 + id);
++         break;
++      default:
++         return false; // includes FILE_FLAGS
++      }
++      return true;
++   }
++
++   bool init(Instruction *i) {
++      if (i->join || i->exit || i->terminator || i->fixed ||
++          i->flagsDef >= 0 || i->usesFlags())
++         return false;
++      insn = i;
++      load = true;
++      switch (i->op) {
++      case OP_TXF: case OP_TXG: case OP_TEX: case OP_TXL:
++      case OP_TXB: case OP_TXQ: case OP_TXD:
++         break;
++      case OP_LOAD:
++         if (i->subOp || i->cache == CACHE_CV ||
++             !(i->getSrc(0)->inFile(FILE_MEMORY_GLOBAL) ||
++               (i->getSrc(0)->inFile(FILE_MEMORY_CONST) && i->src(0).isIndirect(0))))
++            return false;
++         break;
++      case OP_ADD: case OP_SUB: case OP_MUL: case OP_FMA: case OP_MAD:
++      case OP_AND: case OP_OR: case OP_XOR: case OP_NOT: case OP_MOV:
++      case OP_MIN: case OP_MAX: case OP_SHL: case OP_SHR: case OP_SHLADD:
++      case OP_SET: case OP_SELP: case OP_SLCT: case OP_XMAD:
++         load = false;
++         break;
++      default:
++         return false;
++      }
++      for (int s = 0; i->srcExists(s); ++s)
++         if (!mark(reads, i->getSrc(s)))
++            return false;
++      for (int d = 0; i->defExists(d); ++d)
++         if (!mark(writes, i->getDef(d)))
++            return false;
++      return true;
++   }
++
++   bool conflicts(const O2nIssue &later) const {
++      return (writes & (later.reads | later.writes)).any() ||
++             (reads & later.writes).any();
++   }
++};
++
++// Score only the distance we can see. A source clobber before a
++// result is consumed may introduce a separate read-barrier wait.
++static int
++o2nShadow(const O2nIssue *q, const unsigned *order, unsigned n)
++{
++   int score = 0;
++   for (unsigned k = 0; k < n; ++k) {
++      const O2nIssue &load = q[order[k]];
++      if (!load.load)
++         continue;
++      for (unsigned j = k + 1; j < n; ++j) {
++         const O2nIssue &later = q[order[j]];
++         if (load.conflicts(later)) {
++            if (!(load.writes & (later.reads | later.writes)).any())
++               score -= 16;
++            break;
++         }
++         ++score;
++      }
++   }
++   return score;
++}
++
++static void
++o2nSchedule(BasicBlock *bb)
++{
++   for (Instruction *cursor = bb->getEntry(); cursor; ) {
++      const unsigned window = 16;
++      O2nIssue q[window];
++      unsigned n = 0, loads = 0;
++      while (cursor && n < window && q[n].init(cursor)) {
++         if (loads == 4 && q[n].load)
++            break;
++         loads += q[n++].load;
++         cursor = cursor->next;
++      }
++      if (!n)
++         cursor = cursor->next;
++      if (!loads)
++         continue;
++
++      // Form a bounded dependence DAG. Prefer the oldest ready load, then
++      // independent ALU before the first use/overwrite of an outstanding load.
++      unsigned deps[window] = {}, hazards[window] = {};
++      for (unsigned j = 1; j < n; ++j)
++         for (unsigned k = 0; k < j; ++k)
++            if (q[k].conflicts(q[j])) {
++               deps[j] |= 1u << k;
++               hazards[j] |= 1u << k;
++            } else if (q[k].load && q[j].load) {
++               deps[j] |= 1u << k;
++            }
++
++      // Keep source reuse after the first result wait when it was there
++      // originally. Otherwise batching can turn one wait into two (WAR
++      // on the address register, then RAW on the result).
++      for (unsigned k = 0; k < n; ++k) {
++         if (!q[k].load)
++            continue;
++         unsigned first = 0;
++         for (unsigned j = k + 1; j < n; ++j) {
++            if ((q[k].reads & q[j].writes).any())
++               deps[j] |= first;
++            if (!first && (q[k].writes & (q[j].reads | q[j].writes)).any())
++               first = 1u << j;
++         }
++      }
++      unsigned order[window];
++      for (unsigned k = 0; k < n; ++k)
++         order[k] = k;
++      const int before = o2nShadow(q, order, n);
++      unsigned todo = (1u << n) - 1, pending = 0, issued = 0;
++      while (todo) {
++         unsigned first = 0;
++         while (!(todo & (1u << first)))
++            ++first;
++         unsigned best = first;
++         int priority = -1;
++         for (unsigned j = first; j < n; ++j) {
++            if (!(todo & (1u << j)) || (deps[j] & todo))
++               continue;
++            int score = (hazards[j] & pending) ? 0 : q[j].load ? 2 : 1;
++            if (score > priority) {
++               best = j;
++               priority = score;
++               if (score == 2)
++                  break;
++            }
++         }
++         order[issued++] = best;
++         todo &= ~(1u << best);
++         pending &= ~hazards[best];
++         if (q[best].load)
++            pending |= 1u << best;
++      }
++      if (o2nShadow(q, order, n) <= before)
++         continue;
++      Instruction *pos = q[0].insn;
++      for (unsigned k = 0; k < n; ++k) {
++         Instruction *i = q[order[k]].insn;
++         if (i == pos) {
++            pos = pos->next;
++         } else {
++            bb->remove(i);
++            bb->insertBefore(pos, i);
++         }
++      }
++   }
++}
++
+ bool
+ SchedDataCalculatorGM107::visit(Function *func)
+ {
+    ArrayList insns;
+ 
++   const char *off = getenv("O2N_UAM_NO_TEXSCHED");
++   if (targ->getChipset() == 0x12b && (!off || atoi(off) != 1))
++      for (ArrayList::Iterator it = func->allBBlocks.iterator(); !it.end(); it.next())
++         o2nSchedule(BasicBlock::get(it));
+    func->orderInstructions(insns);
+ 
+    scoreBoards.resize(func->cfg.getSize());
 diff --git a/mesa-imported/codegen/nv50_ir_from_tgsi.cpp b/mesa-imported/codegen/nv50_ir_from_tgsi.cpp
 index 7ac4268..34e2e3b 100644
 --- a/mesa-imported/codegen/nv50_ir_from_tgsi.cpp
@@ -389,10 +775,19 @@ index a3ff9a6..b655e50 100644
  
     if (su->op == OP_SUREDP) {
 diff --git a/mesa-imported/codegen/nv50_ir_peephole.cpp b/mesa-imported/codegen/nv50_ir_peephole.cpp
-index f12f68f..d4c7f83 100644
+index f12f68f..f674b1a 100644
 --- a/mesa-imported/codegen/nv50_ir_peephole.cpp
 +++ b/mesa-imported/codegen/nv50_ir_peephole.cpp
-@@ -396,10 +396,214 @@ ConstantFolding::foldAll(Program *prog)
+@@ -23,6 +23,8 @@
+ #include "codegen/nv50_ir.h"
+ #include "codegen/nv50_ir_target.h"
+ #include "codegen/nv50_ir_build_util.h"
++#include <algorithm>
++#include <unordered_map>
+ 
+ extern "C" {
+ #include "util/u_math.h"
+@@ -396,10 +398,214 @@ ConstantFolding::foldAll(Program *prog)
        foldCount = 0;
        if (!run(prog))
           return false;
@@ -608,7 +1003,7 @@ index f12f68f..d4c7f83 100644
  bool
  ConstantFolding::visit(BasicBlock *bb)
  {
-@@ -410,6 +614,11 @@ ConstantFolding::visit(BasicBlock *bb)
+@@ -410,6 +616,11 @@ ConstantFolding::visit(BasicBlock *bb)
        if (i->op == OP_MOV || i->op == OP_CALL)
           continue;
  
@@ -620,7 +1015,7 @@ index f12f68f..d4c7f83 100644
        ImmediateValue src0, src1, src2;
  
        if (i->srcExists(2) &&
-@@ -436,6 +645,58 @@ ConstantFolding::visit(BasicBlock *bb)
+@@ -436,6 +647,58 @@ ConstantFolding::visit(BasicBlock *bb)
     return true;
  }
  
@@ -679,7 +1074,7 @@ index f12f68f..d4c7f83 100644
  CmpInstruction *
  ConstantFolding::findOriginForTestWithZero(Value *value)
  {
-@@ -979,21 +1240,27 @@ ConstantFolding::createMul(DataType ty, Value *def, Value *a, int64_t b, Value *
+@@ -979,21 +1242,27 @@ ConstantFolding::createMul(DataType ty, Value *def, Value *a, int64_t b, Value *
     }
  
     //a * (2^shl + 1) -> a << shl + a
@@ -710,7 +1105,7 @@ index f12f68f..d4c7f83 100644
           insn->src(2).mod = Modifier(NV50_IR_MOD_NEG);
  
        if (c)
-@@ -1097,7 +1364,12 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
+@@ -1097,7 +1366,12 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
              i->src(0).mod = 0;
           i->setSrc(1, NULL);
        } else
@@ -724,7 +1119,7 @@ index f12f68f..d4c7f83 100644
           if (imm0.isNegative())
              i->src(t).mod = i->src(t).mod ^ Modifier(NV50_IR_MOD_NEG);
           i->op = OP_ADD;
-@@ -1131,8 +1403,12 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
+@@ -1131,8 +1405,12 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
           if (i->op != OP_CVT)
              i->src(0).mod = 0;
        } else
@@ -738,7 +1133,7 @@ index f12f68f..d4c7f83 100644
           if (imm0.isNegative())
              i->src(t).mod = i->src(t).mod ^ Modifier(NV50_IR_MOD_NEG);
           if (s == 0) {
-@@ -1315,9 +1591,44 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
+@@ -1315,9 +1593,44 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
         */
        CmpInstruction *si = findOriginForTestWithZero(i->getSrc(t));
        CondCode cc, ccZ;
@@ -783,7 +1178,7 @@ index f12f68f..d4c7f83 100644
        ccZ = (CondCode)((unsigned int)i->asCmp()->setCond & ~CC_U);
        // We do everything assuming var (cmp) 0, reverse the condition if 0 is
        // first.
-@@ -1337,8 +1648,13 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
+@@ -1337,8 +1650,13 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
        switch (ccZ) {
        case CC_LT: cc = CC_FL; break; // bool < 0 -- this is never true
        case CC_GE: cc = CC_TR; break; // bool >= 0 -- this is always true
@@ -799,7 +1194,7 @@ index f12f68f..d4c7f83 100644
        case CC_GT: break; // bool > 0 -- bool
        case CC_NE: break; // bool != 0 -- bool
        default:
-@@ -1374,6 +1690,22 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
+@@ -1374,6 +1692,22 @@ ConstantFolding::opnd(Instruction *i, ImmediateValue &imm0, int s)
              i->src(0).mod = i->src(t).mod;
           }
           i->setSrc(1, NULL);
@@ -822,7 +1217,7 @@ index f12f68f..d4c7f83 100644
        } else if (src->asCmp()) {
           CmpInstruction *cmp = src->asCmp();
           if (!cmp || cmp->op == OP_SLCT || cmp->getDef(0)->refCount() > 1)
-@@ -1761,6 +2093,8 @@ private:
+@@ -1761,6 +2095,8 @@ private:
     bool handleADD(Instruction *);
     bool tryADDToMADOrSAD(Instruction *, operation toOp);
     void handleMINMAX(Instruction *);
@@ -831,7 +1226,7 @@ index f12f68f..d4c7f83 100644
     void handleRCP(Instruction *);
     void handleSLCT(Instruction *);
     void handleLOGOP(Instruction *);
-@@ -1933,6 +2267,71 @@ AlgebraicOpt::handleMINMAX(Instruction *minmax)
+@@ -1933,6 +2269,71 @@ AlgebraicOpt::handleMINMAX(Instruction *minmax)
     }
  }
  
@@ -903,7 +1298,7 @@ index f12f68f..d4c7f83 100644
  // rcp(rcp(a)) = a
  // rcp(sqrt(a)) = rsq(a)
  void
-@@ -2337,7 +2736,9 @@ AlgebraicOpt::visit(BasicBlock *bb)
+@@ -2337,7 +2738,9 @@ AlgebraicOpt::visit(BasicBlock *bb)
           break;
        case OP_MIN:
        case OP_MAX:
@@ -914,7 +1309,7 @@ index f12f68f..d4c7f83 100644
           break;
        case OP_SLCT:
           handleSLCT(i);
-@@ -2348,6 +2749,7 @@ AlgebraicOpt::visit(BasicBlock *bb)
+@@ -2348,6 +2751,7 @@ AlgebraicOpt::visit(BasicBlock *bb)
           handleLOGOP(i);
           break;
        case OP_CVT:
@@ -922,7 +1317,7 @@ index f12f68f..d4c7f83 100644
           handleCVT_NEG(i);
           handleCVT_CVT(i);
           if (prog->getTarget()->isOpSupported(OP_EXTBF, TYPE_U32))
-@@ -2721,6 +3123,47 @@ MemoryOpt::reset()
+@@ -2721,6 +3125,47 @@ MemoryOpt::reset()
     }
  }
  
@@ -970,7 +1365,7 @@ index f12f68f..d4c7f83 100644
  bool
  MemoryOpt::combineLd(Record *rec, Instruction *ld)
  {
-@@ -2731,7 +3174,17 @@ MemoryOpt::combineLd(Record *rec, Instruction *ld)
+@@ -2731,7 +3176,17 @@ MemoryOpt::combineLd(Record *rec, Instruction *ld)
     int size = sizeRc + sizeLd;
     int d, j;
  
@@ -989,7 +1384,7 @@ index f12f68f..d4c7f83 100644
         isAccessSupported(ld->getSrc(0)->reg.file, typeOfSize(size)))
        return false;
     // no unaligned loads
-@@ -2741,6 +3194,17 @@ MemoryOpt::combineLd(Record *rec, Instruction *ld)
+@@ -2741,6 +3196,17 @@ MemoryOpt::combineLd(Record *rec, Instruction *ld)
     // for compute indirect loads are not guaranteed to be aligned
     if (prog->getType() == Program::TYPE_COMPUTE && rec->rel[0])
        return false;
@@ -1007,7 +1402,17 @@ index f12f68f..d4c7f83 100644
  
     assert(sizeRc + sizeLd <= 16 && offRc != offLd);
  
-@@ -3623,6 +4087,171 @@ private:
+@@ -3620,9 +4086,231 @@ private:
+ class GlobalCSE : public Pass
+ {
+ private:
++   bool high;
++   virtual bool visit(Function *fn) {
++      ArrayList order;
++      std::vector<int> live;
++      high = fn->loopNestingBound && fn->o2nPressure(live, order);
++      return true;
++   }
     virtual bool visit(BasicBlock *);
  };
  
@@ -1026,6 +1431,8 @@ index f12f68f..d4c7f83 100644
 +   void search(BasicBlock *);
 +   static bool candidate(const Instruction *);
 +   std::vector<Instruction *> avail;
++   std::vector<int> pressure;
++   std::vector<int> predicates;
 +};
 +
 +bool
@@ -1061,6 +1468,13 @@ index f12f68f..d4c7f83 100644
 +         if (avail[n]->isResultEqual(i))
 +            k = avail[n];
 +      }
++      if (k && k->bb != bb && !pressure.empty()) {
++         // A spare predicate can save repeated SETs even at high GPR
++         // pressure. Reserve two of P0..P6 for local comparisons.
++         int start = k->serial, end = i->serial;
++         if (pressure[end] > 40 && predicates[end] >= 5 && end - start > 16)
++            k = NULL;
++      }
 +      if (k && k->bb != bb) {
 +         i->def(0).replace(k->getDef(0), false);
 +         delete_Instruction(prog, i);
@@ -1077,6 +1491,25 @@ index f12f68f..d4c7f83 100644
 +bool
 +PredicateCSE::visit(Function *fn)
 +{
++   ArrayList order;
++   if (fn->o2nPressure(pressure, order)) {
++      predicates.assign(pressure.size(), 0);
++      for (int k = 0; k < order.getSize(); ++k) {
++         Instruction *i = static_cast<Instruction *>(order.get(k));
++         if (!candidate(i))
++            continue;
++         int last = k;
++         for (ValueRef *r : i->getDef(0)->uses)
++            if (r->getInsn() && r->getInsn()->bb)
++               last = std::max(last, r->getInsn()->serial);
++         ++predicates[k];
++         --predicates[last + 1];
++      }
++      for (size_t k = 1; k < predicates.size(); ++k)
++         predicates[k] += predicates[k - 1];
++   } else {
++      pressure.clear();
++   }
 +   if (!fn->domTree || !fn->domTree->getRoot())
 +      return true;
 +   avail.clear();
@@ -1127,17 +1560,32 @@ index f12f68f..d4c7f83 100644
 +bool
 +InterpHoist::visit(Function *fn)
 +{
++   ArrayList order;
++   std::vector<int> live;
++   const bool high = fn->o2nPressure(live, order);
 +   if (prog->getType() != Program::TYPE_FRAGMENT || !fn->domTree ||
 +       !fn->domTree->getRoot())
 +      return true;
 +   found.clear();
 +   collect(BasicBlock::get(fn->domTree->getRoot()));
++   // Equal results must have the same opcode and shader-input offset
++   // (Symbol::equals). Neither can change when an earlier group replaces
++   // uses of an interpolation result. Preserve traversal order and still
++   // test full equality at the point where the original scan did.
++   const auto bucket = [](const Instruction *i) -> uint64_t {
++      return (uint64_t(i->op) << 32) | uint32_t(i->getSrc(0)->reg.data.offset);
++   };
++   std::unordered_map<uint64_t, std::vector<size_t>> buckets;
++   for (size_t a = 0; a < found.size(); ++a)
++      buckets[bucket(found[a])].push_back(a);
 +   std::vector<bool> taken(found.size(), false);
 +   for (size_t a = 0; a < found.size(); ++a) {
 +      if (taken[a])
 +         continue;
 +      std::vector<Instruction *> grp(1, found[a]);
-+      for (size_t b = a + 1; b < found.size(); ++b) {
++      const auto &indices = buckets.find(bucket(found[a]))->second;
++      for (auto it = std::upper_bound(indices.begin(), indices.end(), a); it != indices.end(); ++it) {
++         size_t b = *it;
 +         if (!taken[b] && found[a]->isResultEqual(found[b])) {
 +            grp.push_back(found[b]);
 +            taken[b] = true;
@@ -1151,6 +1599,13 @@ index f12f68f..d4c7f83 100644
 +      for (size_t g = 1; g < grp.size(); ++g)
 +         while (!grp[g]->bb->dominatedBy(top))
 +            top = top->idom();
++      // Avoid extending an IPA across a busy dominator for little
++      // reuse. Charge one more use per occupancy tier.
++      if (high && top->getExit()) {
++         int p = live[top->getExit()->serial];
++         if (p > 40 && grp.size() <= size_t(2 + (p > 64) + (p > 96) + (p > 128)))
++            continue;
++      }
 +      Instruction *keep = NULL;
 +      for (Instruction *i = top->getEntry(); i && !keep; i = i->next) {
 +         for (size_t g = 0; g < grp.size() && !keep; ++g)
@@ -1179,7 +1634,19 @@ index f12f68f..d4c7f83 100644
  bool
  Instruction::isActionEqual(const Instruction *that) const
  {
-@@ -4007,13 +4636,77 @@ private:
+@@ -3727,6 +4415,11 @@ GlobalCSE::visit(BasicBlock *bb)
+    Instruction *phi, *next, *ik;
+    int s;
+ 
++   if (high)
++      for (Graph::EdgeIterator e = bb->cfg.incident(); !e.end(); e.next())
++         if (e.getType() == Graph::Edge::BACK)
++            return true;
++
+    // TODO: maybe do this with OP_UNION, too
+ 
+    for (phi = bb->getPhi(); phi && phi->op == OP_PHI; phi = next) {
+@@ -4007,13 +4700,77 @@ private:
     virtual bool visit(BasicBlock *);
  };
  
@@ -1257,7 +1724,7 @@ index f12f68f..d4c7f83 100644
        it = it->prev;
     } while (it != a);
     return true;
-@@ -4028,6 +4721,11 @@ PostRADualIssue::visit(BasicBlock *bb)
+@@ -4028,6 +4785,11 @@ PostRADualIssue::visit(BasicBlock *bb)
     for (i = bb->getEntry(); i; i = next) {
        next = i->next;
  
@@ -1269,7 +1736,7 @@ index f12f68f..d4c7f83 100644
        if (!next || next->fixed || next->join || next->asFlow() || target->canDualIssue(i, next))
           continue;
  
-@@ -4036,7 +4734,10 @@ PostRADualIssue::visit(BasicBlock *bb)
+@@ -4036,7 +4798,10 @@ PostRADualIssue::visit(BasicBlock *bb)
           if (!check || check->fixed || check->join || check->asFlow())
              break;
  
@@ -1281,7 +1748,7 @@ index f12f68f..d4c7f83 100644
              while (check->prev != i)
                 bb->permuteAdjacent(check->prev, check);
              next = check;
-@@ -4064,6 +4765,7 @@ Program::optimizeSSA(int level)
+@@ -4064,6 +4829,7 @@ Program::optimizeSSA(int level)
     RUN_PASS(1, DeadCodeElim, buryAll);
     RUN_PASS(1, CopyPropagation, run);
     RUN_PASS(1, MergeSplits, run);
@@ -1289,7 +1756,7 @@ index f12f68f..d4c7f83 100644
     RUN_PASS(2, GlobalCSE, run);
     RUN_PASS(1, LocalCSE, run);
     RUN_PASS(2, AlgebraicOpt, run);
-@@ -4075,6 +4777,7 @@ Program::optimizeSSA(int level)
+@@ -4075,6 +4841,7 @@ Program::optimizeSSA(int level)
     RUN_PASS(1, IndirectPropagation, run);
     RUN_PASS(2, MemoryOpt, run);
     RUN_PASS(2, LocalCSE, run);
@@ -1310,7 +1777,7 @@ index 5dcbf3c..3715423 100644
     "FACE",
     "POINT_SIZE",
 diff --git a/mesa-imported/codegen/nv50_ir_ra.cpp b/mesa-imported/codegen/nv50_ir_ra.cpp
-index 6df2664..cfc4727 100644
+index 6df2664..64a54d8 100644
 --- a/mesa-imported/codegen/nv50_ir_ra.cpp
 +++ b/mesa-imported/codegen/nv50_ir_ra.cpp
 @@ -20,6 +20,7 @@
@@ -1321,14 +1788,29 @@ index 6df2664..cfc4727 100644
  #include "codegen/nv50_ir.h"
  #include "codegen/nv50_ir_target.h"
  
-@@ -118,12 +119,34 @@ RegisterSet::reset(DataFile f, bool resetMax)
+@@ -118,12 +119,49 @@ RegisterSet::reset(DataFile f, bool resetMax)
        fill[f] = -1;
  }
  
++// Batch-only overrides. The single-shot CLI and inherited options keep
++// their existing environment and default semantics.
++static int jobCap = -1, jobRetries = -1, jobFlat = -1, jobReuse = -1;
++
++void
++o2nRaOptions(int cap, int retries, int flat, int reuse)
++{
++   jobCap = cap;
++   jobRetries = retries;
++   jobFlat = flat;
++   jobReuse = reuse;
++}
++
 +// Ounce2NX change: the O2N_UAM_MAXREG cap, or 0 for none.
 +static int
 +o2nGprCap()
 +{
++   if (jobCap >= 0)
++      return jobCap >= 16 ? jobCap : 0;
 +   static int cap = -1;
 +   if (cap < 0) {
 +      const char *e = getenv("O2N_UAM_MAXREG");
@@ -1356,7 +1838,7 @@ index 6df2664..cfc4727 100644
        unit[rf] = targ->getFileUnit(f);
        fill[rf] = -1;
        assert(last[rf] < MAX_REGISTER_FILE_SIZE);
-@@ -277,6 +300,9 @@ private:
+@@ -277,6 +315,9 @@ private:
        void handleScalarTexGM107(TexInstruction *);
  
        std::list<Instruction *> constrList;
@@ -1366,7 +1848,7 @@ index 6df2664..cfc4727 100644
  
        const Target *targ;
     };
-@@ -305,6 +331,9 @@ public:
+@@ -305,6 +346,9 @@ public:
     Symbol *assignSlot(const Interval&, const unsigned int size);
     Value *offsetSlot(Value *, const LValue *);
     inline int32_t getStackSize() const { return stackSize; }
@@ -1376,7 +1858,7 @@ index 6df2664..cfc4727 100644
  
  private:
     Function *func;
-@@ -666,9 +695,11 @@ RegAlloc::BuildIntervalsPass::visit(BasicBlock *bb)
+@@ -666,9 +710,11 @@ RegAlloc::BuildIntervalsPass::visit(BasicBlock *bb)
  
     // remaining live-outs are live until end
     if (bb->getExit()) {
@@ -1391,7 +1873,7 @@ index 6df2664..cfc4727 100644
     }
  
     for (Instruction *i = bb->getExit(); i && i->op != OP_PHI; i = i->prev) {
-@@ -713,6 +744,10 @@ public:
+@@ -713,6 +759,10 @@ public:
  
     bool allocateRegisters(ArrayList& insns);
  
@@ -1402,7 +1884,7 @@ index 6df2664..cfc4727 100644
     void printNodeInfo() const;
  
  private:
-@@ -770,6 +805,7 @@ private:
+@@ -770,6 +820,7 @@ private:
     void buildRIG(ArrayList&);
     bool coalesce(ArrayList&);
     bool doCoalesce(ArrayList&, unsigned int mask);
@@ -1410,7 +1892,7 @@ index 6df2664..cfc4727 100644
     void calculateSpillWeights();
     bool simplify();
     bool selectRegisters();
-@@ -801,6 +837,11 @@ private:
+@@ -801,6 +852,11 @@ private:
     Function *func;
     Program *prog;
  
@@ -1422,7 +1904,7 @@ index 6df2664..cfc4727 100644
     struct RelDegree {
        uint8_t data[17][17];
  
-@@ -1163,12 +1204,56 @@ GCRA::RIG_Node::addRegPreference(RIG_Node *node)
+@@ -1163,12 +1219,61 @@ GCRA::RIG_Node::addRegPreference(RIG_Node *node)
  
  GCRA::GCRA(Function *fn, SpillCodeInserter& spill) :
     func(fn),
@@ -1445,20 +1927,25 @@ index 6df2664..cfc4727 100644
 +   std::vector<Graph::Node *> work;
 +   for (ArrayList::Iterator bi = func->allBBlocks.iterator(); !bi.end(); bi.next()) {
 +      BasicBlock *hdr = BasicBlock::get(bi);
-+      std::fill(in.begin(), in.end(), 0);
-+      work.clear();
-+      in[hdr->getId()] = 1;
++      bool hasLatch = false;
 +      for (Graph::EdgeIterator ei = hdr->cfg.incident(); !ei.end(); ei.next()) {
 +         if (ei.getType() != Graph::Edge::BACK)
 +            continue;
 +         BasicBlock *latch = BasicBlock::get(ei.getNode());
++         if (latch == hdr)
++            continue;
++         if (!hasLatch) {
++            std::fill(in.begin(), in.end(), 0);
++            in[hdr->getId()] = 1;
++            hasLatch = true;
++         }
 +         if (!in[latch->getId()]) {
 +            in[latch->getId()] = 1;
 +            work.push_back(&latch->cfg);
 +         }
 +      }
-+      if (work.empty())
-+         continue; // not a loop header
++      if (!hasLatch)
++         continue; // not a loop the original traversal would count
 +      while (!work.empty()) {
 +         Graph::Node *nd = work.back();
 +         work.pop_back();
@@ -1479,7 +1966,7 @@ index 6df2664..cfc4727 100644
  GCRA::~GCRA()
  {
     if (nodes)
-@@ -1243,9 +1328,23 @@ GCRA::buildRIG(ArrayList& insns)
+@@ -1243,9 +1348,23 @@ GCRA::buildRIG(ArrayList& insns)
     }
  }
  
@@ -1503,7 +1990,7 @@ index 6df2664..cfc4727 100644
     for (unsigned int i = 0; i < nodeCount; ++i) {
        RIG_Node *const n = &nodes[i];
        if (!nodes[i].colors || nodes[i].livei.isEmpty())
-@@ -1257,7 +1356,23 @@ GCRA::calculateSpillWeights()
+@@ -1257,7 +1376,23 @@ GCRA::calculateSpillWeights()
        }
        LValue *val = nodes[i].getValue();
  
@@ -1528,7 +2015,7 @@ index 6df2664..cfc4727 100644
           int rc = 0;
           for (Value::DefIterator it = val->defs.begin();
                it != val->defs.end();
-@@ -1346,8 +1461,30 @@ GCRA::simplify()
+@@ -1346,8 +1481,30 @@ GCRA::simplify()
              }
           }
           if (isinf(bestScore)) {
@@ -1561,12 +2048,12 @@ index 6df2664..cfc4727 100644
           }
           simplifyNode(best);
        } else {
-@@ -1534,6 +1671,25 @@ GCRA::allocateRegisters(ArrayList& insns)
+@@ -1534,6 +1691,25 @@ GCRA::allocateRegisters(ArrayList& insns)
        goto out;
  
     ret = selectRegisters();
 +   if (!ret && !loopWeights && func->loopNestingBound > 0 && o2nGprCap() &&
-+       !getenv("O2N_UAM_FLAT_SPILL")) {
++       !(jobFlat < 0 ? getenv("O2N_UAM_FLAT_SPILL") != NULL : jobFlat != 0)) {
 +      // Ounce2NX change: under a register cap (O2N_UAM_MAXREG), the first
 +      // attempt that needs spills is made again, before any spill code goes
 +      // in, with spill costs weighted by loop depth (calculateSpillWeights);
@@ -1587,7 +2074,7 @@ index 6df2664..cfc4727 100644
     if (!ret) {
        INFO_DBG(prog->dbgFlags, REG_ALLOC,
                 "selectRegisters failed, inserting spill code ...\n");
-@@ -1567,13 +1723,25 @@ GCRA::cleanup(const bool success)
+@@ -1567,13 +1743,25 @@ GCRA::cleanup(const bool success)
        if (lval->join == lval)
           continue;
  
@@ -1618,7 +2105,7 @@ index 6df2664..cfc4727 100644
        }
     }
  
-@@ -1593,6 +1761,38 @@ Symbol *
+@@ -1593,6 +1781,38 @@ Symbol *
  SpillCodeInserter::assignSlot(const Interval &livei, const unsigned int size)
  {
     SpillSlot slot;
@@ -1633,7 +2120,7 @@ index 6df2664..cfc4727 100644
 +   static int reuse = -1;
 +   if (reuse < 0)
 +      reuse = getenv("UAM_SPILL_SLOT_REUSE") != NULL;
-+   if (reuse) {
++   if (jobReuse < 0 ? reuse : jobReuse) {
 +      for (std::list<SpillSlot>::iterator it = slots.begin(); it != slots.end(); ++it) {
 +         if (it->size() == size && !it->occup.overlaps(livei)) {
 +            it->occup.insert(livei);
@@ -1657,7 +2144,7 @@ index 6df2664..cfc4727 100644
     int32_t offsetBase = stackSize;
     int32_t offset;
     std::list<SpillSlot>::iterator pos = slots.end(), it = slots.begin();
-@@ -1757,6 +1957,17 @@ value_cmp(ValueRef *a, ValueRef *b) {
+@@ -1757,6 +1977,17 @@ value_cmp(ValueRef *a, ValueRef *b) {
  bool
  SpillCodeInserter::run(const std::list<ValuePair>& lst)
  {
@@ -1675,7 +2162,7 @@ index 6df2664..cfc4727 100644
     for (std::list<ValuePair>::const_iterator it = lst.begin(); it != lst.end();
          ++it) {
        LValue *lval = it->first->asLValue();
-@@ -1815,8 +2026,30 @@ SpillCodeInserter::run(const std::list<ValuePair>& lst)
+@@ -1815,8 +2046,30 @@ SpillCodeInserter::run(const std::list<ValuePair>& lst)
        }
  
        for (unordered_set<Instruction *>::const_iterator it = to_del.begin();
@@ -1708,20 +2195,204 @@ index 6df2664..cfc4727 100644
     }
  
     // TODO: We're not trying to reuse old slots in a potential next iteration.
-@@ -1854,6 +2087,12 @@ RegAlloc::execFunc()
+@@ -1841,6 +2094,176 @@ RegAlloc::exec()
+    return true;
+ }
+ 
++// Linearized SSA intervals are a cost estimate only. Count words, including
++// live-through values. Never use this ordering to prove dominance or legality.
++bool
++Function::o2nPressure(std::vector<int> &live, ArrayList &order)
++{
++   const char *off = getenv("O2N_UAM_NO_REMAT");
++   if ((off && atoi(off) == 1) || getProgram()->getTarget()->getChipset() != 0x12b ||
++       allLValues.getSize() <= 10)
++      return false;
++   const int n = orderInstructions(order);
++   live.assign(n + 1, 0);
++   for (int k = 0; k < n; ++k) {
++      Instruction *i = static_cast<Instruction *>(order.get(k));
++      for (int d = 0; i->defExists(d); ++d) {
++         Value *v = i->getDef(d);
++         if (!v->inFile(FILE_GPR))
++            continue;
++         int last = k;
++         for (ValueRef *r : v->uses) {
++            Instruction *use = r->getInsn();
++            if (use && use->bb)
++               last = std::max(last, use->serial);
++         }
++         int words = (v->reg.size + 3) / 4;
++         live[k] += words;
++         live[last + 1] -= words;
++      }
++   }
++   int peak = 0;
++   for (int k = 0; k < n; ++k) {
++      if (k)
++         live[k] += live[k - 1];
++      peak = std::max(peak, live[k]);
++   }
++   return peak > 40;
++}
++
++static bool
++o2nCheap(Instruction *i, Instruction *use)
++{
++   if (i->fixed || i->join || i->exit || i->subOp || i->getPredicate() ||
++       i->flagsDef >= 0 || i->usesFlags() || i->lanes != 0xf ||
++       i->getDef(0)->reg.size != 4 || i->getDef(0)->reg.data.id >= 0)
++      return false;
++
++   switch (i->op) {
++   case OP_MOV:
++      return !i->srcExists(1) && i->getSrc(0)->inFile(FILE_IMMEDIATE);
++   case OP_LOAD:
++      return !i->srcExists(1) && i->getSrc(0)->inFile(FILE_MEMORY_CONST) &&
++             !i->src(0).isIndirect(0) && !i->src(0).isIndirect(1) &&
++             i->cache != CACHE_CV;
++   case OP_ADD: case OP_SUB: case OP_SHL: case OP_SHR: case OP_AND:
++   case OP_SHLADD:
++      break;
++   default:
++      return false;
++   }
++
++   // A new use of an otherwise dead input would just move the pressure.
++   // Require immutable SSA inputs already needed at or beyond this use.
++   bool imm = false;
++   for (int s = 0; i->srcExists(s); ++s) {
++      Value *v = i->getSrc(s);
++      if (v->inFile(FILE_IMMEDIATE)) {
++         imm = true;
++         continue;
++      }
++      if (!v->inFile(FILE_GPR) || v->reg.data.id >= 0 || v->defs.size() != 1 ||
++          v->reg.size != 4 || v->getInsn()->getPredicate())
++         return false;
++      bool live = false;
++      for (ValueRef *r : v->uses)
++         if (r->getInsn() && r->getInsn()->serial >= use->serial) {
++            live = true;
++            break;
++         }
++      if (!live)
++         return false;
++   }
++   return imm;
++}
++
++static void
++o2nRematerialize(Function *fn)
++{
++   ArrayList order;
++   std::vector<int> live;
++   if (!fn->o2nPressure(live, order))
++      return;
++
++   // Prefix counts make checking the empty part of a live range O(1).
++   auto depth = blockLoopDepths(fn);
++   // The spill cost model deliberately skips single-block loops.
++   for (ArrayList::Iterator it = fn->allBBlocks.iterator(); !it.end(); it.next()) {
++      BasicBlock *bb = BasicBlock::get(it);
++      for (Graph::EdgeIterator e = bb->cfg.incident(); !e.end(); e.next())
++         if (e.getNode() == &bb->cfg)
++            ++depth[bb->getId()];
++   }
++   // Only pay for additional instructions when the gap actually covers
++   // the peak. Sinking a single-use definition adds no instructions,
++   // so also consider regions within eight registers of that peak.
++   const int peak = *std::max_element(live.begin(), live.end());
++   int hot = 0, loop = 0, peaks = 0;
++   std::vector<int> atPeak(order.getSize());
++   std::vector<int> loops(order.getSize());
++   for (int k = 0; k < order.getSize(); ++k) {
++      Instruction *i = static_cast<Instruction *>(order.get(k));
++      if (live[k] > 40 && live[k] >= peak - 8) {
++         ++hot;
++         if (depth[i->bb->getId()])
++            ++loop;
++      }
++      if (live[k] == peak)
++         ++peaks;
++      atPeak[k] = peaks;
++      live[k] = hot;
++      loops[k] = loop;
++   }
++
++   for (int k = 0; k < order.getSize(); ++k) {
++      Instruction *i = static_cast<Instruction *>(order.get(k));
++      if (!i->defExists(0) || i->defExists(1) || !i->getDef(0)->inFile(FILE_GPR))
++         continue;
++      Value *v = i->getDef(0);
++      if (v->defs.size() != 1 || v->uses.empty())
++         continue;
++
++      // Only split off the final consumer. Avoid PHI edge uses, loop
++      // recurrence, and multiplying work by sinking into a loop.
++      int prev = k;
++      Instruction *last = NULL;
++      for (ValueRef *r : v->uses) {
++         Instruction *u = r->getInsn();
++         if (!u || !u->bb || u->isPseudo() || u->serial <= k) {
++            last = NULL;
++            break;
++         }
++         if (!last || u->serial > last->serial) {
++            if (last)
++               prev = last->serial;
++            last = u;
++         } else if (u != last) {
++            prev = std::max(prev, u->serial);
++         }
++      }
++      if (!last || (last->bb != i->bb && depth[last->bb->getId()]))
++         continue;
++      int end = last->serial - 1;
++      if (live[end] == live[prev] ||
++          (loops[end] == loops[prev] && end - prev < 32) ||
++          !o2nCheap(i, last))
++         continue;
++      if (prev != k && (atPeak[end] == atPeak[prev] || depth[last->bb->getId()]))
++         continue;
++      if (prev == k) {
++         i->bb->remove(i);
++         last->bb->insertBefore(last, i);
++      } else {
++         Instruction *split = cloneForward(fn, i);
++         split->serial = last->serial;
++         last->bb->insertBefore(last, split);
++         for (int s = 0; last->srcExists(s); ++s)
++            if (last->getSrc(s) == v)
++               last->src(s).set(split->getDef(0));
++      }
++   }
++}
++
+ bool
+ RegAlloc::execFunc()
+ {
+@@ -1854,6 +2277,11 @@ RegAlloc::execFunc()
  
     unsigned int i, retries;
     bool ret;
 +   unsigned int max_retries = 3; /* Ounce2NX change: see the retry loop */
-+   if (const char *e = getenv("UAM_RA_RETRIES")) {
-+      int n = atoi(e);
-+      if (n > 0 && n <= 64)
-+         max_retries = (unsigned int)n;
-+   }
++   const char *e = getenv("UAM_RA_RETRIES");
++   const int n = jobRetries >= 0 ? jobRetries : e ? atoi(e) : 0;
++   if (n > 0 && n <= 64)
++      max_retries = (unsigned int)n;
  
     if (!func->ins.empty()) {
        // Insert a nop at the entry so inputs only used by the first instruction
-@@ -1875,7 +2114,10 @@ RegAlloc::execFunc()
+@@ -1862,6 +2290,7 @@ RegAlloc::execFunc()
+       BasicBlock::get(func->cfg.getRoot())->insertHead(nop);
+    }
+ 
++   o2nRematerialize(func);
+    ret = insertConstr.exec(func);
+    if (!ret)
+       goto out;
+@@ -1875,7 +2304,10 @@ RegAlloc::execFunc()
        goto out;
  
     // TODO: need to fix up spill slot usage ranges to support > 1 retry
@@ -1733,7 +2404,7 @@ index 6df2664..cfc4727 100644
        if (retries && (prog->dbgFlags & NV50_IR_DEBUG_REG_ALLOC))
           INFO("Retry: %i\n", retries);
        if (prog->dbgFlags & NV50_IR_DEBUG_REG_ALLOC)
-@@ -1901,6 +2143,10 @@ RegAlloc::execFunc()
+@@ -1901,6 +2333,10 @@ RegAlloc::execFunc()
        ret = gcra.allocateRegisters(insns);
        if (ret)
           break; // success
@@ -1744,7 +2415,7 @@ index 6df2664..cfc4727 100644
     }
     INFO_DBG(prog->dbgFlags, REG_ALLOC, "RegAlloc done: %i\n", ret);
  
-@@ -1962,6 +2208,7 @@ bool
+@@ -1962,6 +2398,7 @@ bool
  RegAlloc::InsertConstraintsPass::exec(Function *ir)
  {
     constrList.clear();
@@ -1752,7 +2423,7 @@ index 6df2664..cfc4727 100644
  
     bool ret = run(ir, true, true);
     if (ret)
-@@ -2105,6 +2352,32 @@ RegAlloc::InsertConstraintsPass::condenseDefs(Instruction *insn,
+@@ -2105,6 +2542,32 @@ RegAlloc::InsertConstraintsPass::condenseDefs(Instruction *insn,
     constrList.push_back(split);
  }
  
@@ -1785,7 +2456,7 @@ index 6df2664..cfc4727 100644
  void
  RegAlloc::InsertConstraintsPass::condenseSrcs(Instruction *insn,
                                                const int a, const int b)
-@@ -2116,6 +2389,40 @@ RegAlloc::InsertConstraintsPass::condenseSrcs(Instruction *insn,
+@@ -2116,6 +2579,40 @@ RegAlloc::InsertConstraintsPass::condenseSrcs(Instruction *insn,
        size += insn->getSrc(s)->reg.size;
     if (!size)
        return;
@@ -1826,7 +2497,7 @@ index 6df2664..cfc4727 100644
     LValue *lval = new_LValue(func, FILE_GPR);
     lval->reg.size = size;
  
-@@ -2134,6 +2441,8 @@ RegAlloc::InsertConstraintsPass::condenseSrcs(Instruction *insn,
+@@ -2134,6 +2631,8 @@ RegAlloc::InsertConstraintsPass::condenseSrcs(Instruction *insn,
     insn->putExtraSources(0, save);
  
     constrList.push_back(merge);
@@ -2254,6 +2925,79 @@ index d6d5da7..06e0da1 100644
  class MemoryPool
  {
  private:
+diff --git a/mesa-imported/glsl/loop_unroll.cpp b/mesa-imported/glsl/loop_unroll.cpp
+index 874f418..ccf17cb 100644
+--- a/mesa-imported/glsl/loop_unroll.cpp
++++ b/mesa-imported/glsl/loop_unroll.cpp
+@@ -58,6 +58,8 @@ public:
+ class loop_unroll_count : public ir_hierarchical_visitor {
+ public:
+    int nodes;
++   unsigned extra_cost = 0;
++   bool static_index = false;
+    bool unsupported_variable_indexing;
+    bool array_indexed_by_induction_var_with_exact_iterations;
+    /* If there are nested loops, the node count will be inaccurate. */
+@@ -93,6 +95,18 @@ public:
+       return visit_continue;
+    }
+ 
++   virtual ir_visitor_status visit_enter(ir_texture *)
++   {
++      extra_cost += 12;
++      return visit_continue;
++   }
++
++   virtual ir_visitor_status visit_enter(ir_call *)
++   {
++      extra_cost += 8;
++      return visit_continue;
++   }
++
+    virtual ir_visitor_status visit_enter(ir_dereference_array *ir)
+    {
+       /* Force unroll in case of dynamic indexing with sampler arrays
+@@ -121,6 +135,11 @@ public:
+          ir_variable *array = ir->array->variable_referenced();
+          loop_variable *lv = ls->get(ir->array_index->variable_referenced());
+          if (array && lv && lv->is_induction_var()) {
++            // Keep sampler and buffer block selection static. Ordinary
++            // local arrays can be indexed unless EmitNoIndirectTemp is set.
++            if (ir->array->type->contains_sampler() ||
++                (array->data.mode == ir_var_uniform && array->is_interface_instance()))
++               static_index = true;
+             /* If an array is indexed by a loop induction variable, and the
+              * array size is exactly the number of loop iterations, this is
+              * probably a simple for-loop trying to access each element in
+@@ -470,18 +489,22 @@ loop_unroll_visitor::visit_leave(ir_loop *ir)
+ 
+    /* Don't try to unroll loops that have zillions of iterations either.
+     */
+-   if (iterations > max_iterations)
++   if (iterations > 16384)
+       return visit_continue;
+ 
+    /* Don't try to unroll nested loops and loops with a huge body.
+     */
+    loop_unroll_count count(&ir->body_instructions, ls, options);
+ 
+-   bool loop_too_large =
+-      count.nested_loop || count.nodes * iterations > max_iterations * 5;
+-
+-   if (loop_too_large && !count.unsupported_variable_indexing &&
+-       !count.array_indexed_by_induction_var_with_exact_iterations)
++   // Keep Mesa's original cap and exact-array exception for A/B runs.
++   const bool legacy = max_iterations == 16384;
++   const bool mandatory = count.unsupported_variable_indexing ||
++      (legacy ? count.array_indexed_by_induction_var_with_exact_iterations
++              : count.static_index);
++   const uint64_t cost = (uint64_t(count.nodes) + (legacy ? 0 : count.extra_cost))
++                         * iterations;
++   if (!mandatory && (count.nested_loop || iterations > max_iterations ||
++       (legacy ? cost > 16384 * 5 : iterations > 4 && cost > 192)))
+       return visit_continue;
+ 
+    /* Note: the limiting terminator contributes 1 to ls->num_loop_jumps.
 diff --git a/mesa-imported/glsl/opt_algebraic.cpp b/mesa-imported/glsl/opt_algebraic.cpp
 index ff4be26..a83eb46 100644
 --- a/mesa-imported/glsl/opt_algebraic.cpp
@@ -2661,10 +3405,34 @@ index 8ee1094..871a0a4 100644
     v->emit_asm(NULL, TGSI_OPCODE_END);
  
 diff --git a/mesa-imported/state_tracker/st_glsl_to_tgsi_temprename.cpp b/mesa-imported/state_tracker/st_glsl_to_tgsi_temprename.cpp
-index 210c25e..1cb7fdf 100644
+index 210c25e..32fc240 100644
 --- a/mesa-imported/state_tracker/st_glsl_to_tgsi_temprename.cpp
 +++ b/mesa-imported/state_tracker/st_glsl_to_tgsi_temprename.cpp
-@@ -1130,11 +1130,14 @@ get_temp_registers_required_live_ranges(void *mem_ctx, exec_list *instructions,
+@@ -30,11 +30,7 @@
+ #include <limits>
+ #include <cstdlib>
+ 
+-/* std::sort is significantly faster than qsort */
+-#define USE_STL_SORT
+-#ifdef USE_STL_SORT
+ #include <algorithm>
+-#endif
+ 
+ #ifndef NDEBUG
+ #include <iostream>
+@@ -1000,10 +996,9 @@ public:
+    int begin;
+    int end;
+    int reg;
+-   bool erase;
+ 
+    bool operator < (const register_merge_record& rhs) const {
+-      return begin < rhs.begin;
++      return begin < rhs.begin || (begin == rhs.begin && reg < rhs.reg);
+    }
+ };
+ 
+@@ -1130,11 +1125,14 @@ get_temp_registers_required_live_ranges(void *mem_ctx, exec_list *instructions,
     int switch_id = 0;
     bool is_at_end = false;
     int n_scopes = 1;
@@ -2679,23 +3447,149 @@ index 210c25e..1cb7fdf 100644
        if (inst->op == TGSI_OPCODE_BGNLOOP ||
            inst->op == TGSI_OPCODE_SWITCH ||
            inst->op == TGSI_OPCODE_CASE ||
-@@ -1257,8 +1260,15 @@ get_temp_registers_required_live_ranges(void *mem_ctx, exec_list *instructions,
+@@ -1257,14 +1255,13 @@ get_temp_registers_required_live_ranges(void *mem_ctx, exec_list *instructions,
           }
           break;
        }
 -      case TGSI_OPCODE_CAL:
        case TGSI_OPCODE_RET:
-+         /* Ounce2NX change: in a program without subroutines (GLSL inlines
-+          * every function) RET only ends the thread early, so each real path
-+          * is a prefix of the order the ranges follow: it reads and writes
-+          * nothing and needs no bail-out. */
+-         /* These opcodes are not supported and if a subroutine would
+-	  * be called in a shader, then the live_range tracking would have
+-          * to follow that call to see which registers are used there.
+-          * Since this is not done, we have to bail out here and signal
+-          * that no register merge will take place.
+-          */
++         /* Only main is emitted. Treat exit as fallthrough to conservatively
++          * include subsequent accesses. Calls remain unsupported. */
 +         if (!has_sub)
 +            break;
 +         /* fallthrough */
 +      case TGSI_OPCODE_CAL:
-          /* These opcodes are not supported and if a subroutine would
- 	  * be called in a shader, then the live_range tracking would have
-           * to follow that call to see which registers are used there.
+          return false;
+       default: {
+          for (unsigned j = 0; j < num_inst_src_regs(inst); j++) {
+@@ -1295,43 +1292,8 @@ get_temp_registers_required_live_ranges(void *mem_ctx, exec_list *instructions,
+    return true;
+ }
+ 
+-/* Find the next register between [start, end) that has a live range starting
+- * at or after bound by using a binary search.
+- * start points at the beginning of the search range,
+- * end points at the element past the end of the search range, and
+- * the array comprising [start, end) must be sorted in ascending order.
+- */
+-static register_merge_record*
+-find_next_rename(register_merge_record* start, register_merge_record* end, int bound)
+-{
+-   int delta = (end - start);
+-
+-   while (delta > 0) {
+-      int half = delta >> 1;
+-      register_merge_record* middle = start + half;
+-
+-      if (bound <= middle->begin) {
+-         delta = half;
+-      } else {
+-         start = middle;
+-         ++start;
+-         delta -= half + 1;
+-      }
+-   }
+-
+-   return start;
+-}
+-
+-#ifndef USE_STL_SORT
+-static int register_merge_record_compare (const void *a, const void *b) {
+-   const register_merge_record *aa = static_cast<const register_merge_record*>(a);
+-   const register_merge_record *bb = static_cast<const register_merge_record*>(b);
+-   return aa->begin < bb->begin ? -1 : (aa->begin > bb->begin ? 1 : 0);
+-}
+-#endif
+-
+-/* This functions evaluates the register merges by using a binary
+- * search to find suitable merge candidates. */
++/* Repeated compaction after each merge chain can be quadratic. Keep
++ * the earliest ending chain at the root of a min-heap instead. */
+ void get_temp_registers_remapping(void *mem_ctx, int ntemps,
+ 				  const struct register_live_range *live_ranges,
+ 				  struct rename_reg_pair *result)
+@@ -1344,58 +1306,29 @@ void get_temp_registers_remapping(void *mem_ctx, int ntemps,
+ 	 reg_access[used_temps].begin =live_ranges[i].begin;
+ 	 reg_access[used_temps].end =live_ranges[i].end;
+          reg_access[used_temps].reg = i;
+-         reg_access[used_temps].erase = false;
+          ++used_temps;
+       }
+    }
+ 
+-#ifdef USE_STL_SORT
+    std::sort(reg_access, reg_access + used_temps);
+-#else
+-   std::qsort(reg_access, used_temps, sizeof(register_merge_record),
+-	      register_merge_record_compare);
+-#endif
+-
+-   register_merge_record *trgt = reg_access;
+-   register_merge_record *reg_access_end = reg_access + used_temps;
+-   register_merge_record *first_erase = reg_access_end;
+-   register_merge_record *search_start = trgt + 1;
+-
+-   while (trgt != reg_access_end) {
+-      register_merge_record *src = find_next_rename(search_start, reg_access_end,
+-                                            trgt->end);
+-      if (src != reg_access_end) {
+-         result[src->reg].new_reg = trgt->reg;
+-         result[src->reg].valid = true;
+-         trgt->end = src->end;
+-
+-         /* Since we only search forward, don't remove the renamed
+-          * register just now, only mark it. */
+-         src->erase = true;
+-
+-         if (first_erase == reg_access_end)
+-            first_erase = src;
+-
+-         search_start = src + 1;
+-      } else {
+-         /* Moving to the next target register it is time to remove
+-          * the already merged registers from the search range */
+-         if (first_erase != reg_access_end) {
+-	    register_merge_record *outp = first_erase;
+-	    register_merge_record *inp = first_erase + 1;
+-
+-            while (inp != reg_access_end) {
+-               if (!inp->erase)
+-                  *outp++ = *inp;
+-               ++inp;
+-            }
+-
+-            reg_access_end = outp;
+-            first_erase = reg_access_end;
+-         }
+-         ++trgt;
+-         search_start = trgt + 1;
++   auto later = [](const register_merge_record& a, const register_merge_record& b) {
++      return a.end > b.end || (a.end == b.end && a.reg > b.reg);
++   };
++   /* The heap fits in the consumed prefix. Use Mesa's original
++    * end <= begin test and always rename directly to the chain root. */
++   int size = 0;
++   for (int i = 0; i < used_temps; ++i) {
++      register_merge_record next = reg_access[i];
++      if (size && reg_access[0].end <= next.begin) {
++         const int root = reg_access[0].reg;
++         result[next.reg].new_reg = root;
++         result[next.reg].valid = true;
++         next.reg = root;
++         std::pop_heap(reg_access, reg_access + size, later);
++         --size;
+       }
++      reg_access[size++] = next;
++      std::push_heap(reg_access, reg_access + size, later);
+    }
+    ralloc_free(reg_access);
+ }
 diff --git a/meson.build b/meson.build
 index 1486cbc..f33f7be 100644
 --- a/meson.build
@@ -2727,7 +3621,7 @@ index 1486cbc..f33f7be 100644
  	install: true,
  )
 diff --git a/source/compiler_iface.cpp b/source/compiler_iface.cpp
-index 7ce5809..19e5567 100644
+index 7ce5809..89428cb 100644
 --- a/source/compiler_iface.cpp
 +++ b/source/compiler_iface.cpp
 @@ -202,7 +202,7 @@ nvc0_program_assign_varying_slots(struct nv50_ir_prog_info *info)
@@ -2739,7 +3633,15 @@ index 7ce5809..19e5567 100644
  {
  	m_nvsh.version = 3;
  	m_nvsh.sass_version = 3;
-@@ -289,8 +289,87 @@ DekoCompiler::~DekoCompiler()
+@@ -283,14 +283,95 @@ DekoCompiler::DekoCompiler(pipeline_stage stage, int optLevel) :
+ 
+ DekoCompiler::~DekoCompiler()
+ {
++    nv50_ir_free_binary(&m_info);
++
+ 	if (m_glsl)
+ 		glsl_program_free(m_glsl);
+ 
  	glsl_frontend_exit();
  }
  
@@ -2827,7 +3729,7 @@ index 7ce5809..19e5567 100644
  	m_glsl = glsl_program_create(glsl, m_stage);
  	if (!m_glsl) return false;
  
-@@ -432,9 +511,24 @@ void DekoCompiler::GenerateHeaders()
+@@ -432,9 +513,24 @@ void DekoCompiler::GenerateHeaders()
  
  			// Generate output map (Omap)
  			//-----------------------------------------------------------------
@@ -2853,7 +3755,7 @@ index 7ce5809..19e5567 100644
  
  			// There are no "regular" attachments, but the shader still needs to be
  			// executed. It seems like it wants to think that it has some color
-@@ -557,6 +651,21 @@ void DekoCompiler::GenerateHeaders()
+@@ -557,6 +653,21 @@ void DekoCompiler::GenerateHeaders()
  							break;
  					}
  
@@ -2875,7 +3777,7 @@ index 7ce5809..19e5567 100644
  					m_dkph.geom.flag_47c = m_info.io.layer_viewport_relative;
  					break;
  				}
-@@ -618,6 +727,24 @@ void DekoCompiler::GenerateHeaders()
+@@ -618,11 +729,38 @@ void DekoCompiler::GenerateHeaders()
  					}
  				}
  			}
@@ -2900,8 +3802,67 @@ index 7ce5809..19e5567 100644
  		}
  	}
  }
+ 
+ void DekoCompiler::OutputDksh(const char* dkshFile)
++{
++    if (FILE* f = fopen(dkshFile, "wb"))
++    {
++        OutputDksh(f);
++        fclose(f);
++    }
++}
++
++void DekoCompiler::OutputDksh(FILE* f)
+ {
+ 	DkshHeader hdr = {};
+ 	hdr.magic        = DKSH_MAGIC;
+@@ -632,30 +770,24 @@ void DekoCompiler::OutputDksh(const char* dkshFile)
+ 	hdr.programs_off = sizeof(DkshHeader);
+ 	hdr.num_programs = 1;
+ 
+-	FILE* f = fopen(dkshFile, "wb");
+-	if (f)
++	fwrite(&hdr, 1, sizeof(hdr), f);
++	fwrite(&m_dkph, 1, sizeof(m_dkph), f);
++	FileAlign256(f);
++
++	if (m_stage != pipeline_stage_compute)
+ 	{
+-		fwrite(&hdr, 1, sizeof(hdr), f);
+-		fwrite(&m_dkph, 1, sizeof(m_dkph), f);
+-		FileAlign256(f);
++		static const char s_padding[s_shaderStartOffset] = "lol nvidia why did you make us waste space here";
++		fwrite(s_padding, 1, sizeof(s_padding), f);
++		fwrite(&m_nvsh, 1, sizeof(m_nvsh), f);
++	}
+ 
+-		if (m_stage != pipeline_stage_compute)
+-		{
+-			static const char s_padding[s_shaderStartOffset] = "lol nvidia why did you make us waste space here";
+-			fwrite(s_padding, 1, sizeof(s_padding), f);
+-			fwrite(&m_nvsh, 1, sizeof(m_nvsh), f);
+-		}
++	fwrite(m_code, 1, m_codeSize, f);
++	FileAlign256(f);
+ 
+-		fwrite(m_code, 1, m_codeSize, f);
++	if (m_dataSize)
++	{
++		fwrite(m_data, 1, m_dataSize, f);
+ 		FileAlign256(f);
+-
+-		if (m_dataSize)
+-		{
+-			fwrite(m_data, 1, m_dataSize, f);
+-			FileAlign256(f);
+-		}
+-
+-		fclose(f);
+ 	}
+ }
+ 
 diff --git a/source/compiler_iface.h b/source/compiler_iface.h
-index 63e1042..aa1abeb 100644
+index 63e1042..db4496b 100644
 --- a/source/compiler_iface.h
 +++ b/source/compiler_iface.h
 @@ -30,6 +30,15 @@ class DekoCompiler
@@ -2920,11 +3881,27 @@ index 63e1042..aa1abeb 100644
  	void RetrieveAndPadCode();
  	void GenerateHeaders();
  
+@@ -39,6 +48,7 @@ public:
+ 
+ 	bool CompileGlsl(const char* glsl);
+ 	void OutputDksh(const char* dkshFile);
++    void OutputDksh(FILE* f);
+ 	void OutputRawCode(const char* rawFile);
+ 	void OutputTgsi(const char* tgsiFile);
+ };
 diff --git a/source/glsl_frontend.cpp b/source/glsl_frontend.cpp
-index 5e940ca..ecd260c 100644
+index 5e940ca..97717ca 100644
 --- a/source/glsl_frontend.cpp
 +++ b/source/glsl_frontend.cpp
-@@ -263,7 +263,13 @@ initialize_context(struct gl_context *ctx, gl_api api)
+@@ -16,6 +16,7 @@
+ #include "glsl/opt_add_neg_to_sub.h"
+ #include "main/mtypes.h"
+ #include "program/program.h"
++#include "program/prog_parameter.h"
+ #include "state_tracker/st_glsl_to_tgsi.h"
+ #include "tgsi/tgsi_from_mesa.h"
+ #include "glsl/ir_uniform.h"
+@@ -263,9 +264,16 @@ initialize_context(struct gl_context *ctx, gl_api api)
  		pc->LowInt.RangeMax = 30;
  		pc->LowInt.Precision = 0;
  		pc->MediumInt = pc->HighInt = pc->LowInt;
@@ -2937,9 +3914,13 @@ index 5e940ca..ecd260c 100644
 +		// graphics stages do not: those keep nouveau's 16.
 +		options->MaxIfDepth = sh == PIPE_SHADER_COMPUTE ? UINT_MAX : 16;
  		options->EmitNoIndirectOutput = sh == PIPE_SHADER_FRAGMENT ? GL_TRUE : GL_FALSE;
- 		options->MaxUnrollIterations = 16384;
+-		options->MaxUnrollIterations = 16384;
++		const char *oldUnroll = getenv("O2N_UAM_OLD_UNROLL");
++		options->MaxUnrollIterations = oldUnroll && atoi(oldUnroll) == 1 ? 16384 : 16;
  		options->LowerCombinedClipCullDistance = GL_TRUE;
-@@ -511,6 +517,20 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
+ 		options->LowerBufferInterfaceBlocks = GL_TRUE;
+ 	}
+@@ -511,6 +519,20 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
  				has_uniforms_in_driver_cbuf = true;
  			}
  		}
@@ -2960,14 +3941,46 @@ index 5e940ca..ecd260c 100644
  		if (has_uniforms_in_driver_cbuf)
  			goto _fail;
  	}
+@@ -580,9 +602,18 @@ void glsl_program_free(glsl_program prg)
+ {
+ 	for (unsigned i = 0; i < MESA_SHADER_STAGES; i++) {
+ 		if (prg->_LinkedShaders[i])
+-			ralloc_free(prg->_LinkedShaders[i]->Program);
++        {
++            struct gl_program* prog = prg->_LinkedShaders[i]->Program;
++            if (prog)
++            {
++                if (prog->Parameters)
++                    _mesa_free_parameter_list(prog->Parameters);
++                ralloc_free(prog);
++            }
++        }
+ 	}
+ 
++    delete prg->UniformHash;
+ 	delete prg->AttributeBindings;
+ 	delete prg->FragDataBindings;
+ 	delete prg->FragDataIndexBindings;
 diff --git a/source/main.cpp b/source/main.cpp
-index 146e065..480f508 100644
+index 146e065..c30ac90 100644
 --- a/source/main.cpp
 +++ b/source/main.cpp
-@@ -1,6 +1,22 @@
+@@ -1,5 +1,33 @@
  #include "compiler_iface.h"
  #include <getopt.h>
- 
++#include <string>
++#ifdef _WIN32
++#include <fcntl.h>
++#include <io.h>
++#include <windows.h>
++#else
++#include <unistd.h>
++#endif
++
++namespace nv50_ir {
++void o2nRaOptions(int cap, int retries, int flat, int reuse);
++}
++
 +// Ounce2NX change: --o2n-id prints the source this binary was built from:
 +// scripts/build-shader-tools.sh writes source/o2n_id.h with uam's commit and
 +// the hash of tools/shaders/uam/o2n-uam.patch (its stamp). Shader pack builds
@@ -2983,19 +3996,136 @@ index 146e065..480f508 100644
 +#ifndef O2N_UAM_ID
 +#define O2N_UAM_ID ""
 +#endif
-+
+ 
  static int usage(const char* prog)
  {
- 	fprintf(stderr,
-@@ -12,6 +28,7 @@ static int usage(const char* prog)
+@@ -12,12 +40,125 @@ static int usage(const char* prog)
  		"  -s, --stage=<name> Specifies the pipeline stage of the shader\n"
  		"                     (vert, tess_ctrl, tess_eval, geom, frag, comp)\n"
  		"  -v, --version      Displays version information\n"
++		"  --batch            Compile framed GLSL jobs from stdin\n"
 +		"  --o2n-id           Displays the source identity (Ounce2NX)\n"
  		, prog);
  	return EXIT_FAILURE;
  }
-@@ -28,6 +45,7 @@ int main(int argc, char* argv[])
+ 
++static bool parse_stage(const char* stageName, pipeline_stage& stage)
++{
++	if (0) ((void)0);
++#define TEST_STAGE(_str,_val) else if (strcmp(stageName,(_str))==0) stage = (_val)
++	TEST_STAGE("vert", pipeline_stage_vertex);
++	TEST_STAGE("tess_ctrl", pipeline_stage_tess_ctrl);
++	TEST_STAGE("tess_eval", pipeline_stage_tess_eval);
++	TEST_STAGE("geom", pipeline_stage_geometry);
++	TEST_STAGE("frag", pipeline_stage_fragment);
++	TEST_STAGE("comp", pipeline_stage_compute);
++#undef TEST_STAGE
++	else return false;
++	return true;
++}
++
++// The control line contains stage, maxregs, RA retries, flat-spill and
++// spill-slot-reuse overrides (-1 inherits), then UTF-8 path and GLSL byte
++// lengths. The two byte strings follow immediately, without delimiters.
++static int batch()
++{
++#ifdef _WIN32
++    if (_setmode(_fileno(stdin), _O_BINARY) < 0 ||
++        _setmode(_fileno(stdout), _O_BINARY) < 0)
++        return EXIT_FAILURE;
++#endif
++    // Keep Mesa's diagnostics off the protocol pipe, including debug prints.
++    const int fd = dup(fileno(stdout));
++    if (fd < 0)
++        return EXIT_FAILURE;
++    FILE* reply = fdopen(fd, "wb");
++    if (!reply || dup2(fileno(stderr), fileno(stdout)) < 0)
++        return EXIT_FAILURE;
++    fprintf(reply, "O2N UAM BATCH 1\n");
++    fflush(reply);
++
++    char header[256];
++    while (fgets(header, sizeof(header), stdin))
++    {
++        char name[16];
++        int cap, retries, flat, reuse, end = 0;
++        size_t path_len, source_len;
++        if (sscanf(header, "%15s %d %d %d %d %zu %zu%n", name, &cap, &retries,
++                   &flat, &reuse, &path_len, &source_len, &end) != 7 ||
++            strcmp(header + end, "\n") || !path_len || path_len > 131072 ||
++            source_len > 0x7fffffff)
++        {
++            fprintf(reply, "ERR 1 invalid request header\n");
++            break; // No reliable frame boundary.
++        }
++
++        std::string path(path_len, '\0'), source(source_len, '\0');
++        if (fread(&path[0], 1, path_len, stdin) != path_len ||
++            (source_len && fread(&source[0], 1, source_len, stdin) != source_len))
++        {
++            fprintf(reply, "ERR 1 truncated request\n");
++            break;
++        }
++
++        pipeline_stage stage;
++        const char* error = nullptr;
++        long size = -1;
++        if (!parse_stage(name, stage) || path.find('\0') != std::string::npos ||
++            cap < -1 || retries < -1 || flat < -1 || flat > 1 || reuse < -1 || reuse > 1)
++            error = "invalid job options";
++        else
++        {
++            nv50_ir::o2nRaOptions(cap, retries, flat, reuse);
++            {
++                DekoCompiler compiler{stage};
++                if (compiler.CompileGlsl(source.c_str()))
++                {
++#ifdef _WIN32
++                    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
++                                                          path.c_str(), -1, nullptr, 0);
++                    std::wstring wide(count, L'\0');
++                    FILE* out = count && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
++                                path.c_str(), -1, &wide[0], count) ? _wfopen(wide.c_str(), L"wb") : nullptr;
++#else
++                    FILE* out = fopen(path.c_str(), "wb");
++#endif
++                    if (out)
++                    {
++                        compiler.OutputDksh(out);
++                        size = ferror(out) ? -1 : ftell(out);
++                        if (fclose(out))
++                            size = -1;
++                    }
++                    if (size <= 0)
++                        error = "could not write DKSH";
++                }
++                else
++                    error = "shader compilation failed";
++            }
++            nv50_ir::o2nRaOptions(-1, -1, -1, -1);
++        }
++        fflush(stdout);
++        fflush(stderr);
++        if (error)
++            fprintf(reply, "ERR 1 %s\n", error);
++        else
++            fprintf(reply, "OK %ld\n", size);
++        if (fflush(reply))
++            break;
++    }
++
++    return fclose(reply) ? EXIT_FAILURE : EXIT_SUCCESS;
++}
++
+ int main(int argc, char* argv[])
+ {
++	if (argc == 2 && !strcmp(argv[1], "--batch"))
++		return batch();
++
+ 	const char *inFile = nullptr, *outFile = nullptr, *rawFile = nullptr, *tgsiFile = nullptr, *stageName = nullptr;
+ 
+ 	static struct option long_options[] =
+@@ -28,6 +169,7 @@ int main(int argc, char* argv[])
  		{ "stage",   required_argument, NULL, 's' },
  		{ "help",    no_argument,       NULL, '?' },
  		{ "version", no_argument,       NULL, 'v' },
@@ -3003,7 +4133,7 @@ index 146e065..480f508 100644
  		{ NULL, 0, NULL, 0 }
  	};
  
-@@ -42,6 +60,11 @@ int main(int argc, char* argv[])
+@@ -42,6 +184,11 @@ int main(int argc, char* argv[])
  			case 's': stageName = optarg; break;
  			case '?': usage(argv[0]); return EXIT_SUCCESS;
  			case 'v': printf("%s - Built on %s %s\n", PACKAGE_STRING, __DATE__, __TIME__); return EXIT_SUCCESS;
@@ -3015,3 +4145,21 @@ index 146e065..480f508 100644
  			default:  return usage(argv[0]);
  		}
  	}
+@@ -63,16 +210,7 @@ int main(int argc, char* argv[])
+ 	}
+ 
+ 	pipeline_stage stage;
+-	if (0) ((void)0);
+-#define TEST_STAGE(_str,_val) else if (strcmp(stageName,(_str))==0) stage = (_val)
+-	TEST_STAGE("vert", pipeline_stage_vertex);
+-	TEST_STAGE("tess_ctrl", pipeline_stage_tess_ctrl);
+-	TEST_STAGE("tess_eval", pipeline_stage_tess_eval);
+-	TEST_STAGE("geom", pipeline_stage_geometry);
+-	TEST_STAGE("frag", pipeline_stage_fragment);
+-	TEST_STAGE("comp", pipeline_stage_compute);
+-#undef TEST_STAGE
+-	else
++	if (!parse_stage(stageName, stage))
+ 	{
+ 		fprintf(stderr, "Unrecognized pipeline stage: `%s'\n", stageName);
+ 		return EXIT_FAILURE;

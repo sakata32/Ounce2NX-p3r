@@ -133,11 +133,17 @@ import gzip
 import hashlib
 import json
 import os
+import queue
 import re
+try:
+    import resource
+except ImportError:
+    resource = None
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -1623,8 +1629,155 @@ class MemBudget:
             self.cond.notify_all()
 
 
+UAM_RECYCLE = 250
+UAM_LARGE = 256 << 10
+UAM_READY = b"O2N UAM BATCH 1"
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _disable_core_dumps():
+    """Disable core dumps for this process and all child uam/xlate workers so a
+    crashing shader never triggers a coredump storm."""
+    if resource is not None and hasattr(resource, "RLIMIT_CORE"):
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        except (OSError, ValueError):
+            pass
+
+
+def setarch_prefix():
+    if not shutil.which("setarch"):
+        return []
+    try:
+        r = subprocess.run(["setarch", "-R", "true"], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return ["setarch", "-R"] if r.returncode == 0 else []
+
+
+class WorkerError(RuntimeError):
+    def __init__(self, message, rc=-1):
+        super().__init__(message)
+        self.rc = rc
+
+
+class FramedWorker:
+    """Persistent framed-pipe worker (one request at a time). The I/O thread
+    allows a deadline on pipe writes as well as reads."""
+
+    def __init__(self, argv, ready, env=None, limit=0):
+        self.argv, self.ready, self.env, self.limit = argv, ready, env, limit
+        self.proc = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _io(self, proc, requests, replies):
+        try:
+            while True:
+                line = proc.stdout.readline(65536)
+                if not line.endswith(b"\n"):
+                    raise EOFError("worker closed its protocol pipe or sent an incomplete line")
+                replies.put(line.rstrip(b"\r\n"))
+                chunks = requests.get()
+                if chunks is None:
+                    return
+                for chunk in chunks:
+                    proc.stdin.write(chunk)
+                proc.stdin.flush()
+        except (OSError, EOFError) as e:
+            replies.put(e)
+
+    def _diagnostics(self):
+        self.stderr.seek(0)
+        err = self.stderr.read(8000).decode("utf-8", errors="replace").strip()
+        self.stderr.seek(0)
+        self.stderr.truncate()
+        return err
+
+    def _receive(self, timeout):
+        try:
+            line = self.replies.get(timeout=timeout)
+        except queue.Empty:
+            self.close(kill=True)
+            raise WorkerError("worker timeout after %g s" % timeout) from None
+        if isinstance(line, Exception):
+            try:
+                rc = self.proc.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                rc = self.proc.wait()
+            err = self._diagnostics()
+            self.close(kill=True)
+            raise WorkerError(err or str(line), rc if rc < 0 or rc >= 0x80000000 else -1)
+        return line, self._diagnostics()
+
+    def start(self):
+        self.stderr = tempfile.TemporaryFile(buffering=0)
+        try:
+            self.proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=self.stderr, env=self.env,
+                                         creationflags=CREATE_NO_WINDOW)
+        except OSError as e:
+            self.stderr.close()
+            raise WorkerError(str(e)) from e
+        self.requests, self.replies = queue.SimpleQueue(), queue.SimpleQueue()
+        self.thread = threading.Thread(target=self._io,
+                                       args=(self.proc, self.requests, self.replies),
+                                       daemon=True)
+        self.thread.start()
+        self.jobs = 0
+        if self._receive(15)[0] != self.ready:
+            self.close(kill=True)
+            raise WorkerError("unsupported worker protocol")
+
+    def close(self, *, kill=False):
+        proc = self.proc
+        if proc is None:
+            return
+        self.proc = None
+        self.requests.put(None)
+        if kill:
+            proc.kill()
+        else:
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        self.thread.join()
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        proc.stdout.close()
+        self.stderr.close()
+
+    def exchange(self, chunks, timeout, *, last=False):
+        if self.proc is None:
+            self.start()
+        self.requests.put(chunks)
+        reply = self._receive(timeout)
+        self.jobs += 1
+        if last or (self.limit and self.jobs >= self.limit):
+            self.close()
+        return reply
+
+
+def worker_supported(argv, ready, env=None):
+    with FramedWorker(argv, ready, env) as worker:
+        try:
+            worker.start()
+        except WorkerError:
+            return False
+    return True
+
+
 class Compiler:
     def __init__(self, opts):
+        _disable_core_dumps()
         self.opts = opts
         self.uam_hash = opts.tools["uam"]
         self.uam_id = opts.tools.get("uam_id", "")
@@ -1633,39 +1786,92 @@ class Compiler:
         self.kept_lock = threading.Lock()
         self.env = dict(os.environ)
         self.env.setdefault("UAM_RA_RETRIES", "16")
-        self.prefix = ["setarch", "-R"] if shutil.which("setarch") else []
+        self.prefix = setarch_prefix()
+        self.batch_argv = self.prefix + [self.opts.uam, "--batch"]
+        self.batch_supported = False if self.env.get("O2N_UAM_NO_BATCH") == "1" else None
+        self.workers_lock = threading.Lock()
+        self.workers = {}
         self.budget = MemBudget(opts.mem if opts.mem else free_memory() - (2 << 30))
 
     @contextlib.contextmanager
-    def slot(self, src):
+    def slot(self, size):
         """The source's share of the memory budget while uam runs."""
-        need = compile_memory(os.path.getsize(src))
+        need = compile_memory(size)
         self.budget.take(need)
         try:
             yield
         finally:
             self.budget.give(need)
 
-    def run(self, st, dst, src, cap=0):
+    def close(self):
+        with self.workers_lock:
+            workers = list(self.workers.values())
+            self.workers.clear()
+        for worker in workers:
+            worker.close()
+
+    def run(self, st, dst, src, cap=0, *, admitted=False):
         """(rc, text): rc < 0 for a signal (crash) or a timeout. cap: the
         register limit (0: uam's own)."""
         env = self.env
         if cap:
             env = dict(env, O2N_UAM_MAXREG=str(cap))
         try:
-            with self.slot(src):
+            with contextlib.nullcontext() if admitted else self.slot(os.path.getsize(src)):
                 r = subprocess.run(self.prefix + [self.opts.uam, "-s", UAM_STAGE[st], "-o", dst,
-                                                  src], capture_output=True, text=True,
+                                                  src], capture_output=True, encoding="utf-8",
+                                   errors="replace", creationflags=CREATE_NO_WINDOW,
                                    timeout=self.opts.timeout, env=env)
             return r.returncode, (r.stderr + r.stdout).strip()
         except subprocess.TimeoutExpired:
             return -1, "error: uam timeout after %d s" % self.opts.timeout
 
+    def run_source(self, st, dst, src, data, cap):
+        """Compile GLSL bytes using a persistent o2n-uam --batch worker when
+        supported, falling back cleanly to single-shot uam otherwise."""
+        with self.workers_lock:
+            if self.batch_supported is None:
+                self.batch_supported = worker_supported(self.batch_argv, UAM_READY, self.env)
+            worker = None
+            if self.batch_supported:
+                tid = threading.get_ident()
+                if tid not in self.workers:
+                    self.workers[tid] = FramedWorker(self.batch_argv, UAM_READY, self.env,
+                                                     UAM_RECYCLE)
+                worker = self.workers[tid]
+        with self.slot(len(data)):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(dst)
+            if worker is None:
+                with open(src, "wb") as f:
+                    f.write(data)
+                try:
+                    return self.run(st, dst, src, cap, admitted=True)
+                finally:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(src)
+
+            path = os.fsencode(os.path.abspath(dst))
+            header = "%s %d -1 -1 -1 %d %d\n" % (UAM_STAGE[st], cap or -1, len(path), len(data))
+            try:
+                line, diagnostics = worker.exchange((header.encode("ascii"), path, data),
+                                                    self.opts.timeout,
+                                                    last=len(data) > UAM_LARGE)
+                if re.fullmatch(rb"OK [0-9]+", line) and int(line[3:]) == os.path.getsize(dst) > 0:
+                    return 0, diagnostics
+                error = re.fullmatch(rb"ERR ([1-9][0-9]*) (.*)", line)
+                if error:
+                    return int(error[1]), diagnostics or error[2].decode("utf-8", errors="replace")
+                raise WorkerError("invalid uam batch response")
+            except (WorkerError, OSError) as e:
+                worker.close(kill=True)
+                return getattr(e, "rc", -1), "error: uam batch: %s" % e
+
     def compile(self, job):
         """(key, rc, error, seconds, note) for one job; the result is kept in
         comp/<key>.json with the GLSL's hash, and reused while that matches
         and uam is the same, or the changes of a newer uam do not reach it
-        (UamChanges). uam reads the source unpacked to tmp/, deleted after."""
+        (UamChanges)."""
         return self.reused(job) or self.fresh(job)
 
     def reused(self, job):
@@ -1702,33 +1908,33 @@ class Compiler:
         memo = os.path.join(w, "comp", key + ".json")
         h = hashlib.sha1(data).hexdigest()
         cap = self.opts.maxregs.get(key, 0)
-        src = os.path.join(w, "tmp", key + ".glsl")
-        with open(src, "wb") as f:
-            f.write(data)
-        try:
-            return self._compile(key, st, src, dst, memo, h, data, cap)
-        finally:
-            os.unlink(src)
+        return self._compile(key, st, dst, memo, h, data, cap)
 
-    def _compile(self, key, st, src, dst, memo, h, data, cap):
+    def _compile(self, key, st, dst, memo, h, data, cap):
         t0 = time.time()
-        rc, err = self.run(st, dst, src, cap)
-        note = ""
-        if rc < 0:
-            npsrc = os.path.join(self.opts.work, "tmp", key + ".np.glsl")
-            with open(npsrc, "w") as g:
-                g.write(PRECISE.sub("", data.decode(errors="replace")))
-            try:
-                rc2, err2 = self.run(st, dst, npsrc, cap)
-            finally:
-                os.unlink(npsrc)
-            if rc2 == 0:
-                last = err.splitlines()[-1] if err.strip() else "no message"
-                rc, note = 0, "compiled without 'precise' (%s)" % last[:120]
+        tmp_dir = os.path.join(self.opts.work, "tmp")
+        src = os.path.join(tmp_dir, key + ".glsl")
+        npsrc = os.path.join(tmp_dir, key + ".np.glsl")
+        module = os.path.join(tmp_dir, key + ".dksh")
+        try:
+            rc, err = self.run_source(st, module, src, data, cap)
+            note = ""
+            if rc < 0 or (os.name == "nt" and rc >= 0x80000000):
+                no_precise = PRECISE.sub("", data.decode(errors="replace")).encode("utf-8")
+                rc2, err2 = self.run_source(st, module, npsrc, no_precise, cap)
+                if rc2 == 0:
+                    last = err.splitlines()[-1] if err.strip() else "no message"
+                    rc, note = 0, "compiled without 'precise' (%s)" % last[:120]
+                else:
+                    err = err + "; without precise: " + err2[:300]
+            if rc == 0:
+                os.replace(module, dst)
             else:
-                err = err + "; without precise: " + err2[:300]
-        if rc != 0 and os.path.exists(dst):
-            os.unlink(dst)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(dst)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(module)
         out = {"glsl": h, "uam": self.uam_hash, "rc": rc, "err": err[:2000],
                "secs": round(time.time() - t0, 2), "note": note}
         if self.uam_id:
@@ -1762,31 +1968,35 @@ def compile_all(opts, comp, todo):
     # handed out would show nothing for a long time.
     done, shown = 0, time.monotonic()
     print("o2n_shbuild: %scompiled 0 of %d" % (lab, len(reps)), flush=True)
-    with cf.ThreadPoolExecutor(opts.j) as ex:
-        # Saved results first: they take no time, so the time left is
-        # judged by the sources uam really compiles.
-        todo_c = []
-        for j, r in zip(reps, ex.map(c.reused, reps)):
-            if r:
-                comp[r[0]] = r[1:]
+    try:
+        with cf.ThreadPoolExecutor(opts.j) as ex:
+            # Saved results first: they take no time, so the time left is
+            # judged by the sources uam really compiles.
+            todo_c = []
+            for j, r in zip(reps, ex.map(c.reused, reps)):
+                if r:
+                    comp[r[0]] = r[1:]
+                    done += 1
+                else:
+                    todo_c.append(j)
+            if done:
+                # The saved results counted at once: the first new source (the
+                # largest) can take minutes.
+                print("o2n_shbuild: %scompiled %d of %d" % (lab, done, len(reps)), flush=True)
+            left = TimeLeft([compile_cost(size[j["key"]]) for j in todo_c])
+            for fu in cf.as_completed([ex.submit(c.fresh, j) for j in todo_c]):
+                key, rc, err, secs, note = fu.result()
+                comp[key] = (rc, err, secs, note)
                 done += 1
-            else:
-                todo_c.append(j)
-        if done:
-            # The saved results counted at once: the first new source (the
-            # largest) can take minutes.
-            print("o2n_shbuild: %scompiled %d of %d" % (lab, done, len(reps)), flush=True)
-        left = TimeLeft([compile_cost(size[j["key"]]) for j in todo_c])
-        for fu in cf.as_completed([ex.submit(c.fresh, j) for j in todo_c]):
-            key, rc, err, secs, note = fu.result()
-            comp[key] = (rc, err, secs, note)
-            done += 1
-            left.done(compile_cost(size[key]))
-            now = time.monotonic()
-            if done == len(reps) or now - shown >= 2:
-                shown = now
-                print("o2n_shbuild: %scompiled %d of %d%s" % (lab, done, len(reps), left.text()),
-                      flush=True)
+                left.done(compile_cost(size[key]))
+                now = time.monotonic()
+                if done == len(reps) or now - shown >= 2:
+                    shown = now
+                    print("o2n_shbuild: %scompiled %d of %d%s" % (lab, done, len(reps),
+                                                                  left.text()),
+                          flush=True)
+    finally:
+        c.close()
 
     save_learned(opts, c.changes.learned)
     if c.kept:
@@ -1989,6 +2199,7 @@ def norm(msg):
 
 
 def main():
+    _disable_core_dumps()
     opts = Opts(sys.argv[1:])
     for sub in ("glsl", "dksh", "comp"):
         os.makedirs(os.path.join(opts.work, sub), exist_ok=True)

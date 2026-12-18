@@ -1189,6 +1189,18 @@ def read_texture_size(path):
     return v
 
 
+def read_cpu_boost_mode(path):
+    """The profile's 'cpu_boost_mode = fastload|off' value, or None."""
+    lines = read_key_lines(path, "cpu_boost_mode")
+    if not lines:
+        return None
+    at, v = lines[-1]
+    v = v.strip()
+    if v not in ("fastload", "off"):
+        die("%s: cpu_boost_mode must be fastload or off" % at)
+    return v
+
+
 def read_language(path):
     """The profile's 'language = ...' value, or None."""
     lines = read_key_lines(path, "language")
@@ -1942,6 +1954,11 @@ def ini_text(profile, exefs=None):
     if lang:
         info += "# The language the game is told to use (docs/profile.md).\nlanguage = %s\n" % lang
         print("game.ini: language = %s" % lang)
+    boost = read_cpu_boost_mode(profile)
+    if boost:
+        info += "# What the game's CPU boost request is sent as (docs/profile.md).\n"
+        info += "cpu_boost_mode = %s\n" % boost
+        print("game.ini: cpu_boost_mode = %s" % boost)
     logs = read_game_logs(profile)
     if logs:
         info += "# The game's debug print, sent to the log (include/o2n/gamelog.h).\n"

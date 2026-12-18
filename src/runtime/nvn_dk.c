@@ -247,6 +247,32 @@ static void *arena_alloc(size_t align, size_t size)
     return p;
 }
 
+/* A block of the program or texture table (1024 entries, never freed):
+   from the GPU arena, zeroed, else from the runtime heap. The runtime heap
+   is fixed (O2N_LAUNCHER_HEAP) and fills up in long play; a table block
+   that cannot be made there fails nvnProgramSetShaders or nvnTextureInit,
+   and a game that uses the program or texture anyway crashes. The arena
+   grows on demand (lazy memory only; without it this is the heap's calloc
+   as before). what: "program" or "texture", for the log. */
+static void *table_block(size_t size, const char *what)
+{
+    void *p = arena_alloc(64, size);
+    if (p) {
+        memset(p, 0, size); /* arena memory may have been used before */
+    } else {
+        p = calloc(1, size);
+    }
+    if (!p) {
+        struct mallinfo mi = mallinfo();
+        O2N_ERR("NVN: a %s table block (%lu KiB) could not be made: the GPU arena and the runtime "
+                "heap are full (heap: %lu KiB from the system, %lu KiB in use, %lu KiB free "
+                "inside it)",
+                what, (unsigned long)(size >> 10), (unsigned long)(mi.arena >> 10),
+                (unsigned long)(mi.uordblks >> 10), (unsigned long)(mi.fordblks >> 10));
+    }
+    return p;
+}
+
 /* Gives the arena's free end back to the system, in GPU_ARENA_STEP steps
    (after a big-scratch queue is released). */
 static void arena_trim(void)
@@ -390,6 +416,28 @@ static bool side_free(void *p)
 
 static uint64_t g_dk_allocs; /* deko3d allocations that succeeded */
 
+/* Memory from the runtime heap, or from the GPU arena when the heap has no
+   room. The runtime heap is fixed (O2N_LAUNCHER_HEAP) and, after long play,
+   can be full or left in holes too small for a request: it never gets
+   smaller. A failed deko3d allocation fails the object deko3d was making,
+   and a failed shader read leaves the shader out. dk_free takes back both
+   kinds. */
+static uint64_t g_heap_spills;
+
+static void *heap_or_arena(size_t align, size_t size)
+{
+    void *p = memalign(align < 16 ? 16 : align, size);
+    if (!p && (p = arena_alloc(align, size)) != NULL) {
+        const uint64_t n = __atomic_add_fetch(&g_heap_spills, 1, __ATOMIC_RELAXED);
+        if (n <= 4 || !(n & (n - 1))) {
+            O2N_INFO("NVN: the runtime heap had no room for 0x%lx bytes: they are in the GPU arena "
+                     "(%lu times so far)",
+                     (unsigned long)size, (unsigned long)n);
+        }
+    }
+    return p;
+}
+
 static DkResult dk_alloc(void *user, size_t align, size_t size, void **out)
 {
     (void)user;
@@ -401,7 +449,7 @@ static DkResult dk_alloc(void *user, size_t align, size_t size, void **out)
         p = arena_alloc(align, size);
     }
     if (!p) {
-        p = memalign(align < 16 ? 16 : align, size);
+        p = heap_or_arena(align, size);
     }
     if (!p) {
         O2N_ERR("NVN: deko3d allocation of 0x%lx bytes failed", (unsigned long)size);
@@ -2146,14 +2194,14 @@ static NvnShader *load_shader(uint64_t key)
     uint8_t *buf = pf_take(src, e->size);
     bool read_ok = buf != NULL;
     if (!buf) {
-        buf = malloc(e->size);
+        buf = heap_or_arena(16, e->size);
         read_ok = buf && fseek(part->f, (long)e->off, SEEK_SET) == 0 &&
                   fread(buf, 1, e->size, part->f) == e->size;
     }
     g_ld_read_ticks += armGetSystemTick() - t0;
     if (!read_ok) {
         O2N_ERR("NVN: shader %016lx: pack read failed", (unsigned long)key);
-        free(buf);
+        dk_free(NULL, buf);
         return NULL;
     }
     const O2nPackEntry *pe = (const O2nPackEntry *)buf;
@@ -2167,12 +2215,12 @@ static NvnShader *load_shader(uint64_t key)
         dh->magic != O2N_DKSH_MAGIC ||
         dh->program_count != 1 || (uint64_t)dh->control_size + dh->code_size > e->size - hdr) {
         O2N_ERR("NVN: shader %016lx: bad pack entry", (unsigned long)key);
-        free(buf);
+        dk_free(NULL, buf);
         return NULL;
     }
     if (pe->dk_stage > DkStage_Compute) {
         O2N_ERR("NVN: shader %016lx: stage %u in the pack", (unsigned long)key, pe->dk_stage);
-        free(buf);
+        dk_free(NULL, buf);
         return NULL;
     }
     /* The module's program header: type, entrypoint, num_gprs, constbuf1
@@ -2189,7 +2237,7 @@ static NvnShader *load_shader(uint64_t key)
                     (unsigned long)key, scratch, g_queue_scratch, BIG_SCRATCH_MAX,
                     g_shaders_scratch == 8 ? " (later ones are counted only)" : "");
         }
-        free(buf);
+        dk_free(NULL, buf);
         return NULL;
     }
     if (big) {
@@ -2216,7 +2264,7 @@ static NvnShader *load_shader(uint64_t key)
     uint32_t off;
     if (!s || !code_alloc(dh->code_size, &mb, &off)) {
         free(s);
-        free(buf);
+        dk_free(NULL, buf);
         return NULL;
     }
     memcpy((uint8_t *)dkMemBlockGetCpuAddr(mb) + off, buf + hdr + dh->control_size, dh->code_size);
@@ -2228,7 +2276,7 @@ static NvnShader *load_shader(uint64_t key)
     if (g_dk_errors != err0 || !dkShaderIsValid(&s->shader)) {
         O2N_ERR("NVN: shader %016lx: deko3d refused it", (unsigned long)key);
         free(s);
-        free(buf);
+        dk_free(NULL, buf);
         return NULL;
     }
     s->dk_stage = pe->dk_stage;
@@ -2271,7 +2319,7 @@ static NvnShader *load_shader(uint64_t key)
     if (s->nsbuf && g_sbuf_nfix) {
         sbuf_fix_apply(s);
     }
-    free(buf);
+    dk_free(NULL, buf);
     g_shaders_loaded++;
     if (g_fix_open && part == &g_packs[0]) {
         g_shaders_fix++;
@@ -3838,13 +3886,10 @@ static void gb_status(void)
     if (kn || fk || cd) {
         uint32_t used = 0, full = 0;
         o2n_nvn_shader_cache_stats(&used, &full);
-        uint64_t now = 0, pushed = 0;
-        uint32_t runs = 0;
-        o2n_spin_lock(&g_keep_lock);
-        now = g_o2n_gb_keep.bytes;
-        pushed = g_o2n_gb_keep.pushed;
-        runs = g_o2n_gb_keep.n;
-        o2n_spin_unlock(&g_keep_lock);
+        /* No lock: fin_keep holds it while it reads a pool's memory, which may
+           wait for memory this thread gives back (nvn.c raw_summary). */
+        uint64_t now = g_o2n_gb_keep.bytes, pushed = g_o2n_gb_keep.pushed;
+        uint32_t runs = g_o2n_gb_keep.n;
         O2N_INFO_LONG("memory: finalized pools: %lu MiB of data kept now (%u runs; %lu MiB noted "
                       "in all from %u pools, hashed in %lu ms; %lu MiB given back by reclaims; "
                       "%lu MiB no longer noted, list full), %lu MiB under pools made later (%u "
@@ -6068,7 +6113,7 @@ static uint32_t tex_init(NvnCall *c)
     if (at < NVN_TEX_BLOCKS * NVN_TEX_BLOCK) {
         NvnTexHost *blk = g_nvn.tex[at / NVN_TEX_BLOCK];
         if (!blk) {
-            blk = calloc(NVN_TEX_BLOCK, sizeof(NvnTexHost));
+            blk = table_block((size_t)NVN_TEX_BLOCK * sizeof(NvnTexHost), "texture");
             if (blk) {
                 __atomic_store_n(&g_nvn.tex[at / NVN_TEX_BLOCK], blk, __ATOMIC_RELEASE);
             }
@@ -18930,7 +18975,7 @@ static uint32_t device_reset(void)
     g_probe_armed = g_probe_failed = false;
     /* Every block and queue made on the device goes with it: the start-up
        self-test closes its device and the game's is a new one, so anything
-       kept from the first (such as the texel read queue) is freed memory. */
+       kept from the first (such as the texel queue) is freed memory. */
     texel_fini();
     stall_queue_fini();
     bk_flush(&g_bk_st.gone_low);
@@ -23464,13 +23509,13 @@ bool o2n_nvn_serve_early(void)
    nvn.c bl_cpu_read). The rows (packed, as the calls take them) go through a
    staging block and a GPU copy, which is then waited for: the NVN calls are
    synchronous.
-   A write goes on the first live queue, ordered after its earlier submits.
-   A read goes on a queue of its own (texel_queue), so it waits for the copy
-   only: NVN's ReadTexels is a CPU read of the texture's memory,
-   after the game has waited for the GPU work that wrote it, and nothing
-   orders it after the work the game queued since. On the first live queue
-   the copy would wait for all of that: on a GPU-bound frame, a frame or
-   more of work. */
+   Reads and writes go on a queue of their own (texel_queue), so they wait
+   for the copy only: NVN's ReadTexels and WriteTexels are CPU accesses to
+   the texture's memory, after the game has waited for the GPU work that
+   used it, and nothing orders them after the work the game queued since.
+   On the first live queue the copy would wait for all of that: on a
+   GPU-bound frame, a frame or more of work, and for good when that work
+   waits for an event the game signals only after the call returns. */
 #define TEXEL_STAGING_MAX (32u << 20)
 #define TEXEL_CMDMEM 0x4000u /* one copy's commands */
 static DkMemBlock g_texel_mb;
@@ -23480,10 +23525,10 @@ static DkCmdBuf g_texel_cb;
 static DkMemBlock g_texel_cmd;
 static bool g_texel_q_tried, g_texel_q_bad;
 
-/* The texel read queue, made at the first read: copies only (no graphics or
-   compute, so no scratch or zcull memory), high priority so the GPU switches
-   to it soon while the game queues are busy. False: none, the read uses the
-   first live queue. */
+/* The texel queue, made at the first texel read or write: copies only (no
+   graphics or compute, so no scratch or zcull memory), high priority so the
+   GPU switches to it soon while the game queues are busy. False: none, the
+   copy uses the first live queue. */
 static bool texel_queue(void)
 {
     if (g_texel_q || g_texel_q_tried) {
@@ -23507,7 +23552,7 @@ static bool texel_queue(void)
         /* deko3d reports a failed queue through diagAbortWithResult. */
         NvnGuard g;
         if (GUARD_TRY(&g)) {
-            guard_log("dkQueueCreate (texel read queue)");
+            guard_log("dkQueueCreate (texel queue)");
             g_texel_q = NULL;
         } else {
             g_texel_q = dkQueueCreate(&qm);
@@ -23515,12 +23560,12 @@ static bool texel_queue(void)
         }
     }
     if (!g_texel_q) {
-        O2N_ERR("NVN: the texel read queue could not be made: block-linear texel reads wait for "
-                "the first game queue's work");
+        O2N_ERR("NVN: the texel queue could not be made: block-linear texel reads and writes "
+                "wait for the first game queue's work");
         return false;
     }
-    O2N_INFO("NVN: texel read queue made (copies only, high priority): block-linear texel "
-             "reads wait for their copy only, not for the game queues' work");
+    O2N_INFO("NVN: texel queue made (copies only, high priority): block-linear texel reads "
+             "and writes wait for their copy only, not for the game queues' work");
     return true;
 }
 
@@ -23552,7 +23597,7 @@ static void texel_fini(void)
 
 /* With diagnostics, a queue nothing is sent to, made with the device: at a
    GPU stall the run watchdog sends it one fence (o2n_nvn_stall_probe).
-   Copies only, like the texel read queue: no scratch or zcull memory. */
+   Copies only, like the texel queue: no scratch or zcull memory. */
 static DkQueue g_stall_q;
 static bool g_stall_probed;
 
@@ -23724,17 +23769,30 @@ static uint32_t texels(uint32_t slot, bool read, const NvnView *view, const NvnC
     DkCopyBuf b = {dkMemBlockGetGpuAddr(g_texel_mb), 0, 0}; /* packed rows */
     DkImageRect r = rect(rg);
     r.z += view_slice(&t);
-    if (read && texel_queue()) {
+    /* Writes too: on the Switch 2 a texel write is a CPU write that waits
+       for no queue. Waiting here for the first game queue to go idle hung
+       one game for good: that queue waited for an event the game signals
+       only after its texel write returns. */
+    if (texel_queue()) {
         dkCmdBufClear(g_texel_cb); /* back to the start of its memory */
-        dkCmdBufCopyImageToBuffer(g_texel_cb, &v, &r, &b, 0);
+        if (read) {
+            dkCmdBufCopyImageToBuffer(g_texel_cb, &v, &r, &b, 0);
+        } else {
+            dkCmdBufCopyBufferToImage(g_texel_cb, &b, &v, &r, 0);
+            /* Later sampling must not hit texture cache lines from before. */
+            dkCmdBufBarrier(g_texel_cb, DkBarrier_Full, DkInvalidateFlags_Image);
+        }
         dkQueueSubmitCommands(g_texel_q, dkCmdBufFinishList(g_texel_cb));
         dkQueueWaitIdle(g_texel_q);
         if (dkQueueIsInErrorState(g_texel_q)) {
             g_texel_q_bad = true;
-            O2N_ERR("NVN: the texel read queue failed (a GPU fault) copying texture %u: this "
-                    "read fails, later ones go on the first game queue",
-                    slot);
+            O2N_ERR("NVN: the texel queue failed (a GPU fault) copying %s texture %u: this "
+                    "copy fails, later ones go on the first game queue",
+                    read ? "from" : "into", slot);
             return k_fail;
+        }
+        if (!read) {
+            return 0;
         }
         memcpy(dst, stg, total);
         if (raw && raw_src && raw_len) {
@@ -24004,7 +24062,7 @@ static uint32_t service_call(NvnCall *c)
     case NC_PROG_BLOCK: {
         uint32_t b = (uint32_t)c->a[0];
         if (b < NVN_PROG_BLOCKS && !g_nvn.prog[b]) {
-            NvnProgHost *blk = calloc(NVN_PROG_BLOCK, sizeof(NvnProgHost));
+            NvnProgHost *blk = table_block((size_t)NVN_PROG_BLOCK * sizeof(NvnProgHost), "program");
             if (blk) {
                 __atomic_store_n(&g_nvn.prog[b], blk, __ATOMIC_RELEASE);
             } else {

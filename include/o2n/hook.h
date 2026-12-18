@@ -48,6 +48,11 @@ typedef struct {
     bool optional; /* the set works without it */
 } O2nHookSym;
 
+/* Boot-only catalog. Unrequested symbols and modules use the linear lookup. */
+void o2n_hook_catalog_reset(void);
+void o2n_hook_request(const char *name, bool object);
+void o2n_hook_index(const uint8_t *img, uint64_t size, const O2nNsoHeader *h);
+
 /* Patch area words to reserve for n hooks (veneers plus alignment). */
 uint64_t o2n_hook_reserve_words(uint32_t n);
 

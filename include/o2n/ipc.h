@@ -203,6 +203,10 @@ void o2n_ipc_set_ro(O2nIpcFn serve, O2nIpcRunFn run, uint32_t timeout_ms);
    console's answer (game.ini language). NULL or "": the console's answer.
    The console's answer is logged once either way. */
 void o2n_ipc_set_language(const char *code);
+/* Boot, before the game runs: cpu_boost_mode (o2n/config.h). true (the
+   default): the game's SetCpuBoostMode(FastLoad) goes to am as Switch 1's
+   FastLoad; false: as Disabled. */
+void o2n_ipc_set_cpu_boost(bool fastload);
 
 /* The check that game memory may be read (the gate's o2n_gate_readable),
    for the argument bytes in the library applet log. NULL, the default and

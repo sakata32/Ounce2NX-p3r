@@ -682,9 +682,9 @@ static bool emit_svc(Asm *a, uint32_t i, uint64_t ret, uint64_t gate)
     return put_b(a, ret);
 }
 
-size_t o2n_rewrite_stub_words(uint32_t insn, const O2nRewriteOptions *opt)
+static size_t stub_words(int kind)
 {
-    switch (o2n_rewrite_classify(insn, opt)) {
+    switch (kind) {
     case O2N_SITE_LSE:
         return 24;
     case O2N_SITE_SVC:
@@ -693,6 +693,22 @@ size_t o2n_rewrite_stub_words(uint32_t insn, const O2nRewriteOptions *opt)
         return 8;
     default:
         return 0;
+    }
+}
+
+size_t o2n_rewrite_stub_words(uint32_t insn, const O2nRewriteOptions *opt)
+{
+    return stub_words(o2n_rewrite_classify(insn, opt));
+}
+
+void o2n_rewrite_account(O2nRewriteStats *st, uint32_t i, int kind)
+{
+    st->sites[kind]++;
+    st->cas += is_cas(i);
+    st->patch_words += stub_words(kind);
+    if (kind == O2N_SITE_SVC) {
+        unsigned imm = (i >> 5) & 0xFF;
+        st->svc_seen[imm / 8] |= (uint8_t)(1u << (imm % 8));
     }
 }
 
@@ -733,6 +749,12 @@ long o2n_rewrite_emit(uint32_t insn, uint64_t site_addr, uint64_t stub_addr,
 void o2n_rewrite_scan(const uint32_t *text, size_t words, const O2nRewriteOptions *opt,
                       O2nRewriteStats *st)
 {
+    o2n_rewrite_collect(text, words, opt, st, NULL, NULL);
+}
+
+void o2n_rewrite_collect(const uint32_t *text, size_t words, const O2nRewriteOptions *opt,
+                         O2nRewriteStats *st, O2nCollectSite collect, void *ctx)
+{
     o2n_memset(st, 0, sizeof(*st));
     for (size_t k = 0; k < words; k++) {
         uint32_t i = text[k];
@@ -748,13 +770,10 @@ void o2n_rewrite_scan(const uint32_t *text, size_t words, const O2nRewriteOption
             st->unsupported++;
             continue;
         }
-        st->sites[kind]++;
-        st->cas += is_cas(i);
-        st->patch_words += o2n_rewrite_stub_words(i, opt);
-        if (kind == O2N_SITE_SVC) {
-            unsigned imm = (i >> 5) & 0xFF;
-            st->svc_seen[imm / 8] |= (uint8_t)(1u << (imm % 8));
+        if (collect && !collect(ctx, k, (unsigned)kind)) {
+            collect = NULL;
         }
+        o2n_rewrite_account(st, i, kind);
     }
     if (st->cas && opt && opt->spin_entry) {
         st->patch_words += O2N_REWRITE_SPIN_WORDS;
@@ -771,6 +790,12 @@ int o2n_rewrite_apply(O2nRewriteTarget *t, const O2nRewriteOptions *opt, O2nRewr
                      st->unsupported, st->first_unsupported_insn, st->first_unsupported_off);
         return -1;
     }
+    return o2n_rewrite_planned(t, opt, st, NULL, t->text_words, err, errsz);
+}
+
+int o2n_rewrite_planned(O2nRewriteTarget *t, const O2nRewriteOptions *opt, O2nRewriteStats *st,
+                        const uint32_t *sites, size_t count, char *err, size_t errsz)
+{
     size_t start_used = t->patch_used;
     O2nRewriteOptions with;
     if (opt) {
@@ -789,9 +814,10 @@ int o2n_rewrite_apply(O2nRewriteTarget *t, const O2nRewriteOptions *opt, O2nRewr
         }
         opt = &with;
     }
-    for (size_t k = 0; k < t->text_words; k++) {
+    for (size_t n = 0; n < count; n++) {
+        size_t k = sites ? sites[n] & O2N_SITE_MASK : n;
         uint32_t i = t->text[k];
-        int kind = o2n_rewrite_classify(i, opt);
+        int kind = sites ? (int)(sites[n] >> O2N_SITE_SHIFT) : o2n_rewrite_classify(i, opt);
         if (kind < 0) {
             continue;
         }

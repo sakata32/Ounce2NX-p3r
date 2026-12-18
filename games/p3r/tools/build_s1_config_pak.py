@@ -53,13 +53,18 @@ TEXTURE_LOD_GROUPS = [
 
 # Shared Switch 1 CVar definitions (single source of truth across BaseScalability,
 # SageEngine, and SageDeviceProfiles so no section contradicts another).
-# Shadows: disable 6-face GS point-light cubemaps (ECVF_ReadOnly, 0 shader risk) and
-# trim CSM to 1x768px cascade while keeping character/per-object shadows crisp.
+# Shadows: disable 6-face GS point-light cubemaps (ECVF_ReadOnly, 0 shader risk),
+# use cooked 2-gather PCF (r.ShadowQuality=2 -> 59b1c350/6b5b1356, 4x fewer shadow
+# texels), and trim CSM to 1x768px cascade while keeping character shadows crisp.
 SHADOW_CVARS = {
+    "r.ShadowQuality": "2",
+    "r.LightFunctionQuality": "0",
     "r.SupportPointLightWholeSceneShadows": "0",
     "r.Shadow.CSM.MaxCascades": "1",
     "r.Shadow.MaxResolution": "512",
     "r.Shadow.MaxCSMResolution": "768",
+    "r.Shadow.FadeResolution": "96",
+    "r.Shadow.MinResolution": "48",
     "r.Shadow.RadiusThreshold": "0.035",
     "r.Shadow.DistanceScale": "0.6",
     "r.Shadow.Preshadows": "0",
@@ -70,15 +75,17 @@ SHADOW_CVARS = {
     "r.Shadow.WholeSceneShadowCacheMb": "16",
     "r.Shadow.CachePreshadow": "0",
     "r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame": "1",
+    "r.AllowLandscapeShadows": "0",
     "r.DistanceFieldShadowing": "0",
     "r.DistanceFieldAO": "0",
     "r.VolumetricFog": "0",
     "r.CapsuleShadows": "0",
 }
 
-# Post-process: disable full-res HZB SSAO (Atlus Switch 2 Perf default) and 2x8-step
-# Contact Shadows raymarch; switch AutoExposure from 64-bin Histogram CS to cooked
-# Basic AutoExposure CS (MethodOverride=2), trim Bloom chain to Quality=3, and enable
+# Post-process: disable full-res HZB SSAO (Atlus Switch 2 Perf default), 2x8-step
+# Contact Shadows raymarch, and chromatic aberration (SceneColorFringeQuality=0 =
+# sharper image + free GPU); switch AutoExposure from 64-bin Histogram CS to cooked
+# Basic AutoExposure CS (MethodOverride=2), trim Bloom & LightShaft passes, and keep
 # half-strength halo-clamped Tonemapper sharpening (0 extra render passes).
 POSTPROCESS_CVARS = {
     "r.MotionBlurQuality": "0",
@@ -88,6 +95,7 @@ POSTPROCESS_CVARS = {
     "r.ContactShadows": "0",
     "r.DepthOfFieldQuality": "1",
     "r.RenderTargetPoolMin": "0",
+    "r.SceneColorFringeQuality": "0",
     "r.EyeAdaptationQuality": "2",
     "r.EyeAdaptation.MethodOverride": "2",
     "r.Upscale.Quality": "2",
@@ -97,6 +105,8 @@ POSTPROCESS_CVARS = {
     "r.BloomQuality": "3",
     "r.Filter.SizeScale": "0.8",
     "r.LightShaftQuality": "1",
+    "r.LightShaftBlurPasses": "2",
+    "r.LightShaftDownSampleFactor": "4",
     "r.LensFlareQuality": "0",
 }
 
@@ -104,6 +114,8 @@ POSTPROCESS_CVARS = {
 # of ~250-300 MiB non-streaming UI/portraits, keeping UI crisp while evicting old areas.
 # r.MipMapLODBias=-0.5 keeps 3D textures sampling full-720p mips down to 75% DynamicRes
 # at 0.0 ms GPU cost while leaving 1-mip TMGS_NoMipmaps UI/Pixels2D untouched.
+# FramesForFullUpdate=5 restores UE4 default (5x fewer scans vs 1); AmortizeCPUToGPUCopy=1
+# + MaxNumTexturesToStreamPerFrame=12 smooths area-load texture-upload bursts.
 # r.MaxAnisotropy=8 lets Ounce2NX.nro's gpu_max_anisotropy option select 8x, 4x (default),
 # or 2x cleanly (gpu_max_anisotropy clamps downward).
 TEXTURE_STREAMING_CVARS = {
@@ -114,7 +126,9 @@ TEXTURE_STREAMING_CVARS = {
     "r.Streaming.MipBias": "0",
     "r.MipMapLODBias": "-0.5",
     "r.Streaming.Boost": "1.0",
-    "r.Streaming.FramesForFullUpdate": "1",
+    "r.Streaming.FramesForFullUpdate": "5",
+    "r.Streaming.AmortizeCPUToGPUCopy": "1",
+    "r.Streaming.MaxNumTexturesToStreamPerFrame": "12",
     "r.Streaming.HiddenPrimitiveScale": "0.5",
     "r.VirtualTextureReducedMemory": "1",
     "r.VT.PoolSizeScale": "0.35",
@@ -125,19 +139,38 @@ TEXTURE_STREAMING_CVARS = {
     "r.VT.MaxAnisotropy": "8",
 }
 
+# Effects: disable distortion/refraction RT (reclaims 3-7 MiB full-screen RT), restore
+# binary-default SSS quality=0 (keep HalfRes=1), and trim distant particles/pools.
 EFFECTS_CVARS = {
     "r.TranslucencyLightingVolumeDim": "16",
     "r.TranslucencyVolumeBlur": "0",
     "r.SeparateTranslucencyScreenPercentage": "75",
+    "r.DisableDistortion": "1",
+    "r.RefractionQuality": "0",
     "r.SSR.Quality": "0",
     "r.SceneColorFormat": "3",
     "r.SSGI.Quality": "0",
     "r.VolumetricCloud": "0",
     "r.EmitterSpawnRateScale": "0.75",
-    "r.SSS.Quality": "1",
+    "r.ParticleLODBias": "1",
+    "r.Emitter.FastPoolEnable": "1",
+    "r.SSS.Quality": "0",
     "r.SSS.HalfRes": "1",
     "r.ParticleLightQuality": "1",
     "fx.Niagara.QualityLevel": "2",
+}
+
+# Gentle geometry/LOD/culling reductions: trim distant props, crowds, and tiny lights
+# while keeping close-up characters at LOD0 (use SkeletalMeshLODRadiusScale instead of
+# global SkeletalMeshLODBias=1).
+LOD_CULL_CVARS = {
+    "r.ViewDistanceScale": "0.8",
+    "r.StaticMeshLODDistanceScale": "1.35",
+    "r.SkeletalMeshLODRadiusScale": "0.75",
+    "foliage.LODDistanceScale": "0.75",
+    "r.MinScreenRadiusForLights": "0.045",
+    "r.MinScreenRadiusForDepthPrepass": "0.045",
+    "a.URO.Enable": "1",
 }
 
 # Under gpu_timestamps = raw, Tegra X1 PTIMER ticks at fixed 614.4 MHz (clock-invariant)
@@ -157,7 +190,7 @@ DYNAMIC_RES_CVARS = {
 # TemporalAA.Upsampling=1 + Algorithm=0 + HistoryScreenPercentage=100 selects
 # FTAAStandaloneCS/64 (e27951bf95f05da7) at full 1280x720, paired with Ounce2NX's
 # fast Switch 1 TAAU shader swap).
-# NumBufferedOcclusionQueries=2 eliminates 1-frame render-thread query reuse stalls.
+# NumBufferedOcclusionQueries=2 + downsampled/parallel occlusion eliminates stalls.
 AA_OCCLUSION_CVARS = {
     "r.DefaultFeature.AntiAliasing": "2",
     "r.PostProcessAAQuality": "3",
@@ -166,16 +199,34 @@ AA_OCCLUSION_CVARS = {
     "r.TemporalAA.HistoryScreenPercentage": "100",
     "r.HZBOcclusion": "0",
     "r.NumBufferedOcclusionQueries": "2",
+    "r.DownsampledOcclusionQueries": "1",
+    "r.OcclusionCullParallelPrimFetch": "1",
 }
 
+# Switch 1 Maxwell GM20B hardware tiled caching (paired with gpu_tiled_cache = on in
+# profile.ini), disable NVN debug group markers (GPU overhead at default=1), and lower
+# QueueFinishPercentage 25 -> 10 to cut 31-63 ms nvnQueueFinish backpressure stalls.
+NVN_RHI_CVARS = {
+    "nvn.TiledCaching": "1",
+    "nvn.DebugGroups": "0",
+    "nvn.QueueFinishPercentage": "10",
+}
+
+# Memory / GC / async-loading stutter controls: 30s normal GC halves 159-361 ms GC
+# stalls while preserving the 512 MiB / 5s low-memory OOM guard; tighter async loading
+# time budgets smooth level-streaming hitches while speeding priority loads.
 MEMORY_MISC_CVARS = {
     "fx.GPUSimulationTextureSizeX": "256",
     "fx.GPUSimulationTextureSizeY": "256",
     "r.DiscardUnusedQuality": "1",
     "r.StaticMesh.StripDistanceFieldDataDuringLoad": "1",
+    "gc.TimeBetweenPurgingPendingKillObjects": "30.0",
     "gc.LowMemory.MemoryThresholdMB": "512",
     "gc.LowMemory.TimeBetweenPurgingPendingKillObjects": "5.0",
     "gc.FlushStreamingOnGC": "1",
+    "s.AsyncLoadingTimeLimit": "3.0",
+    "s.LevelStreamingActorsUpdateTimeLimit": "2.0",
+    "s.PriorityAsyncLoadingExtraTime": "20.0",
 }
 
 
@@ -252,20 +303,28 @@ def patch_base_scalability(text: str) -> str:
                     "r.TemporalAA.HistoryScreenPercentage"
                 ],
             }
+        # Keep close-up characters at LOD0 across all tiers (never SkeletalMeshLODBias=1).
+        edits[f"ViewDistanceQuality@{tier}"] = {
+            "r.SkeletalMeshLODBias": "0",
+            "r.ViewDistanceScale": LOD_CULL_CVARS["r.ViewDistanceScale"],
+            "r.StaticMeshLODDistanceScale": LOD_CULL_CVARS["r.StaticMeshLODDistanceScale"],
+            "r.SkeletalMeshLODRadiusScale": LOD_CULL_CVARS["r.SkeletalMeshLODRadiusScale"],
+            "r.MinScreenRadiusForLights": LOD_CULL_CVARS["r.MinScreenRadiusForLights"],
+            "r.MinScreenRadiusForDepthPrepass": LOD_CULL_CVARS["r.MinScreenRadiusForDepthPrepass"],
+            "a.URO.Enable": LOD_CULL_CVARS["a.URO.Enable"],
+        }
         edits[f"ShadowQuality@{tier}"] = dict(SHADOW_CVARS)
         edits[f"PostProcessQuality@{tier}"] = dict(POSTPROCESS_CVARS)
-
-        tq = dict(TEXTURE_STREAMING_CVARS)
-        if tier == "0":
-            tq["r.Streaming.AmortizeCPUToGPUCopy"] = "0"
-            tq["r.Streaming.MaxNumTexturesToStreamPerFrame"] = "0"
-        edits[f"TextureQuality@{tier}"] = tq
+        edits[f"TextureQuality@{tier}"] = dict(TEXTURE_STREAMING_CVARS)
 
         eq = dict(EFFECTS_CVARS)
         if tier == "1":
             eq["r.DetailMode"] = "2"
             eq["r.MaterialQualityLevel"] = "1 ; High quality"
         edits[f"EffectsQuality@{tier}"] = eq
+        edits[f"FoliageQuality@{tier}"] = {
+            "foliage.LODDistanceScale": LOD_CULL_CVARS["foliage.LODDistanceScale"],
+        }
     return edit_ini_sections(text, edits)
 
 
@@ -294,6 +353,8 @@ def patch_game_sage_engine(text: str) -> str:
         POSTPROCESS_CVARS,
         SHADOW_CVARS,
         EFFECTS_CVARS,
+        LOD_CULL_CVARS,
+        NVN_RHI_CVARS,
         MEMORY_MISC_CVARS,
     )
     console_vars = merge_cvars(
@@ -304,6 +365,8 @@ def patch_game_sage_engine(text: str) -> str:
         POSTPROCESS_CVARS,
         SHADOW_CVARS,
         EFFECTS_CVARS,
+        LOD_CULL_CVARS,
+        NVN_RHI_CVARS,
         MEMORY_MISC_CVARS,
     )
     text = edit_ini_sections(
@@ -316,6 +379,7 @@ def patch_game_sage_engine(text: str) -> str:
     append_block = """
 [/Script/Engine.RendererSettings]
 r.Streaming.PoolSize=550
+r.Streaming.FramesForFullUpdate=5
 r.VirtualTextureReducedMemory=1
 r.DefaultFeature.AntiAliasing=2
 r.DefaultFeature.AutoExposure=True
@@ -331,9 +395,12 @@ r.StaticMesh.StripDistanceFieldDataDuringLoad=1
 
 [/Script/Engine.StreamingSettings]
 r.Streaming.PoolSize=550
+s.AsyncLoadingTimeLimit=3.0
+s.LevelStreamingActorsUpdateTimeLimit=2.0
+s.PriorityAsyncLoadingExtraTime=20.0
 
 [/Script/Engine.GarbageCollectionSettings]
-gc.TimeBetweenPurgingPendingKillObjects=15.000000
+gc.TimeBetweenPurgingPendingKillObjects=30.0
 gc.LowMemory.MemoryThresholdMB=512
 gc.LowMemory.TimeBetweenPurgingPendingKillObjects=5.0
 gc.FlushStreamingOnGC=1
@@ -346,9 +413,11 @@ GrayscaleFontAtlasSize=1024
 
 def patch_device_profiles(text: str) -> str:
     # sg.PostProcessQuality=1 pulls PostProcessQuality@1's lightweight DoF settings
-    # (RingCount=3, no bokeh scatter); sg.AntiAliasingQuality=2 matches r.PostProcessAAQuality=3.
+    # (RingCount=3, no bokeh scatter); sg.AntiAliasingQuality=2 matches r.PostProcessAAQuality=3;
+    # sg.ViewDistanceQuality=2 aligns with r.ViewDistanceScale=0.8 and r.SkeletalMeshLODBias=0.
     dp_cvars = merge_cvars(
         {
+            "sg.ViewDistanceQuality": "2",
             "sg.TextureQuality": "1",
             "sg.ShadowQuality": "1",
             "sg.PostProcessQuality": "1",
@@ -356,8 +425,6 @@ def patch_device_profiles(text: str) -> str:
             "sg.AntiAliasingQuality": "2",
             "r.Streaming.MaxTempMemoryAllowed": "32",
             "r.DefaultFeature.AutoExposure": "1",
-            "r.ShadowQuality": "3",
-            "r.RefractionQuality": "1",
         },
         TEXTURE_STREAMING_CVARS,
         DYNAMIC_RES_CVARS,
@@ -365,6 +432,8 @@ def patch_device_profiles(text: str) -> str:
         SHADOW_CVARS,
         POSTPROCESS_CVARS,
         EFFECTS_CVARS,
+        LOD_CULL_CVARS,
+        NVN_RHI_CVARS,
         MEMORY_MISC_CVARS,
     )
     sage_cvars = [f"+CVars={k}={v}" for k, v in dp_cvars.items()]
@@ -380,6 +449,93 @@ def patch_device_profiles(text: str) -> str:
         text,
     )
     return text
+
+
+def verify_patched_inis(out_dir: str) -> None:
+    """Verify strict CRLF, zero duplicate keys per section, and zero CVar conflicts across all 4 INIs."""
+    expected = merge_cvars(
+        {
+            "r.setres": "1280x720",
+            "r.Streaming.MaxTempMemoryAllowed": "32",
+            "r.SkeletalMeshLODBias": "0",
+        },
+        DYNAMIC_RES_CVARS,
+        TEXTURE_STREAMING_CVARS,
+        AA_OCCLUSION_CVARS,
+        POSTPROCESS_CVARS,
+        SHADOW_CVARS,
+        EFFECTS_CVARS,
+        LOD_CULL_CVARS,
+        NVN_RHI_CVARS,
+        MEMORY_MISC_CVARS,
+    )
+    bool_equiv = {
+        "r.DefaultFeature.AutoExposure": {"1", "True"},
+    }
+    global_vals: dict[str, tuple[str, str]] = {}
+
+    for rel in REQUIRED_FILES:
+        path = os.path.join(out_dir, rel)
+        raw = open(path, "rb").read()
+        assert raw.replace(b"\r\n", b"").find(b"\n") == -1, f"Non-CRLF line ending in {rel}"
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+
+        cur_sec = None
+        seen_in_sec: dict[str, set[str]] = {}
+        for lineno, line in enumerate(text.split("\n"), 1):
+            s = line.strip()
+            if not s or s.startswith(";"):
+                continue
+            m = re.match(r"^\[([^\]]+)\]$", s)
+            if m:
+                cur_sec = m.group(1)
+                seen_in_sec.setdefault(cur_sec, set())
+                continue
+            if "=" not in s or cur_sec is None:
+                continue
+            k, v = (x.strip() for x in s.split("=", 1))
+            if k == "+CVars":
+                assert "=" in v, f"Malformed +CVars in {rel}:{lineno}: {s}"
+                ck, cv = (x.strip() for x in v.split("=", 1))
+                key_id = f"+CVars:{ck}"
+                cvar_k, cvar_v = ck, cv
+            elif k.startswith(("+", "!", "-")):
+                continue
+            else:
+                key_id = k
+                cvar_k, cvar_v = k, v.split(";", 1)[0].strip()
+
+            assert key_id not in seen_in_sec[cur_sec], (
+                f"Duplicate key {key_id} in {rel} [{cur_sec}] (line {lineno})"
+            )
+            seen_in_sec[cur_sec].add(key_id)
+
+            # Skip AntiAliasingQuality@0 (stock off-tier intentionally untouched)
+            if rel == "Engine/Config/BaseScalability.ini" and cur_sec == "AntiAliasingQuality@0":
+                continue
+
+            if cvar_k in expected:
+                assert cvar_v == expected[cvar_k], (
+                    f"CVar mismatch for {cvar_k} in {rel} [{cur_sec}] line {lineno}: "
+                    f"got {cvar_v!r}, expected {expected[cvar_k]!r}"
+                )
+            elif cvar_k in bool_equiv:
+                assert cvar_v in bool_equiv[cvar_k], (
+                    f"Unexpected value for {cvar_k} in {rel} [{cur_sec}]: {cvar_v!r}"
+                )
+
+            # Cross-check shared CVars across Engine/DeviceProfile/active scalability sections
+            if cvar_k in expected:
+                prev = global_vals.get(cvar_k)
+                if prev is not None:
+                    assert prev[0] == cvar_v, (
+                        f"Conflicting values for {cvar_k}: {prev[0]!r} ({prev[1]}) vs {cvar_v!r} ({rel} [{cur_sec}])"
+                    )
+                else:
+                    global_vals[cvar_k] = (cvar_v, f"{rel} [{cur_sec}]")
+
+    missing = sorted(k for k in expected if k not in global_vals)
+    assert not missing, f"Expected Switch 1 CVars missing from output INIs: {missing}"
 
 
 def aes_ecb_encrypt(data: bytes, key_hex: str) -> bytes:
@@ -479,7 +635,8 @@ def main() -> None:
     for rel, fn in patchers.items():
         patched = fn(read_crlf(os.path.join(args.base_inis, rel)))
         write_crlf(os.path.join(args.out_dir, rel), patched)
-    print(f"Wrote 4 Switch 1 INIs to {args.out_dir}")
+    verify_patched_inis(args.out_dir)
+    print(f"Wrote & verified 4 Switch 1 INIs to {args.out_dir}")
 
     if args.out_pak:
         if not args.aes_key:

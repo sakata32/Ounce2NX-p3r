@@ -509,6 +509,13 @@ typedef struct {
        language_bad_line; the boot then refuses. */
     char language[8];
     uint32_t language_bad_line;
+    /* cpu_boost_mode = fastload | off (fastload): what the game's
+       SetCpuBoostMode(FastLoad) is sent to am as. Switch 1's FastLoad runs
+       the CPU at 1785 MHz but the GPU at 76.8 MHz while it lasts; off sends
+       Disabled, so the GPU keeps its clock and loads lose the CPU boost.
+       An invalid line sets cpu_boost_bad_line; the boot refuses. */
+    bool cpu_boost_off;
+    uint32_t cpu_boost_bad_line;
     /* Memory the stall report shows for a waiting thread (o2n/peek.h). An
        invalid or excess line sets stall_dump_bad_line; the boot refuses. */
     O2nPeek stall_dump[O2N_PEEK_MAX];

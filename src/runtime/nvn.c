@@ -2057,9 +2057,15 @@ static void raw_copy(uint64_t dst, size_t n)
     o2n_spin_unlock(&g_raw_lock);
 }
 
+/* Supervisor thread, without g_raw_lock, as pend_summary and back_summary
+   without theirs: a thread that holds it may be waiting for memory in the
+   exception entry (a chunk of the lazy heap that was never mapped or was
+   given back; up to O2N_COMMIT_OOM_TRIES waits, about 2 s), and only this
+   thread runs the reclaim pass that gives memory back. Waiting here for the
+   lock, it gave none until that wait had ended in vain, and the thread then
+   took the crash path. They are counts for the log. */
 static void raw_summary(bool final)
 {
-    o2n_spin_lock(&g_raw_lock);
     bool show = final ? g_raw_made != 0 : g_raw_done != g_raw_logged;
     uint64_t made = g_raw_made, done = g_raw_done, bytes = g_raw_bytes, gone = g_raw_gone,
              full = g_raw_full, split = g_raw_split, alias = g_raw_alias, copies = g_raw_copies;
@@ -2071,7 +2077,6 @@ static void raw_summary(bool final)
     show = show || (!final && idone + iagain != g_raw_init_logged);
     g_raw_logged = done;
     g_raw_init_logged = idone + iagain;
-    o2n_spin_unlock(&g_raw_lock);
     if (show) {
         O2N_INFO("NVN: Switch 2 tiled CPU data: %lu candidate textures, %lu converted whole at a "
                  "flush (%lu MiB exchanged), %u waiting, %lu written by the GPU, %lu dropped "
@@ -2702,9 +2707,7 @@ static void pend_summary(bool final)
         return;
     }
     last = sum;
-    o2n_spin_lock(&g_nocpu_lock);
-    uint32_t open = g_pend_n;
-    o2n_spin_unlock(&g_nocpu_lock);
+    uint32_t open = g_pend_n; /* no lock: raw_summary */
     O2N_INFO("NVN: Switch 2 tiled textures with pages the exchange left unchanged at "
              "nvnTextureInitialize (no data yet?): %lu; their data arrived and was converted "
              "later in %lu (%lu KiB), still unchanged after %u submits in %lu (%lu pages), "
@@ -2719,10 +2722,8 @@ static void pend_summary(bool final)
 static void back_summary(bool final)
 {
     static uint64_t last;
-    o2n_spin_lock(&g_nocpu_lock);
-    uint64_t bytes = g_nocpu_back_bytes;
+    uint64_t bytes = g_nocpu_back_bytes; /* no lock: raw_summary */
     uint32_t pools = g_nocpu_back_pools;
-    o2n_spin_unlock(&g_nocpu_lock);
     if (!bytes || (!final && bytes == last)) {
         return;
     }
