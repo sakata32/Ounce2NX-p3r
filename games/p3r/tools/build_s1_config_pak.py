@@ -78,7 +78,8 @@ SHADOW_CVARS = {
 
 # Post-process: disable full-res HZB SSAO (Atlus Switch 2 Perf default) and 2x8-step
 # Contact Shadows raymarch; switch AutoExposure from 64-bin Histogram CS to cooked
-# Basic AutoExposure CS (MethodOverride=2) and trim Bloom chain to Quality=3.
+# Basic AutoExposure CS (MethodOverride=2), trim Bloom chain to Quality=3, and enable
+# half-strength halo-clamped Tonemapper sharpening (0 extra render passes).
 POSTPROCESS_CVARS = {
     "r.MotionBlurQuality": "0",
     "r.AmbientOcclusionLevels": "0",
@@ -92,6 +93,7 @@ POSTPROCESS_CVARS = {
     "r.Upscale.Quality": "2",
     "r.Tonemapper.Quality": "5",
     "r.Tonemapper.GrainQuantization": "1",
+    "r.Tonemapper.Sharpen": "0.5",
     "r.BloomQuality": "3",
     "r.Filter.SizeScale": "0.8",
     "r.LightShaftQuality": "1",
@@ -100,6 +102,8 @@ POSTPROCESS_CVARS = {
 
 # Fixed 550 MiB streaming pool leaves ~250-300 MiB for active streamed mips on top
 # of ~250-300 MiB non-streaming UI/portraits, keeping UI crisp while evicting old areas.
+# r.MipMapLODBias=-0.5 keeps 3D textures sampling full-720p mips down to 75% DynamicRes
+# at 0.0 ms GPU cost while leaving 1-mip TMGS_NoMipmaps UI/Pixels2D untouched.
 # r.MaxAnisotropy=8 lets Ounce2NX.nro's gpu_max_anisotropy option select 8x, 4x (default),
 # or 2x cleanly (gpu_max_anisotropy clamps downward).
 TEXTURE_STREAMING_CVARS = {
@@ -108,7 +112,7 @@ TEXTURE_STREAMING_CVARS = {
     "r.Streaming.PoolSizeForMeshes": "64",
     "r.Streaming.LimitPoolSizeToVRAM": "0",
     "r.Streaming.MipBias": "0",
-    "r.MipMapLODBias": "0",
+    "r.MipMapLODBias": "-0.5",
     "r.Streaming.Boost": "1.0",
     "r.Streaming.FramesForFullUpdate": "1",
     "r.Streaming.HiddenPrimitiveScale": "0.5",
@@ -139,23 +143,27 @@ EFFECTS_CVARS = {
 # Under gpu_timestamps = raw, Tegra X1 PTIMER ticks at fixed 614.4 MHz (clock-invariant)
 # while UE4 divides by 1e9, so FrameTimeBudget=20.0 targets 20.0 / 0.6144 = 32.55 ms
 # (~29.3 ms with 10% headroom) instead of 54.2 ms at default 33.3.
+# Floor at 75% (960x540 -> TAAU reconstructs crisp 1280x720; never drops to 480p).
 DYNAMIC_RES_CVARS = {
     "r.ScreenPercentage": "100",
     "r.DynamicRes.OperationMode": "2",
     "r.DynamicRes.FrameTimeBudget": "20.0",
     "r.DynamicRes.MaxScreenPercentage": "100",
-    "r.DynamicRes.MinScreenPercentage": "66.7",
+    "r.DynamicRes.MinScreenPercentage": "75",
     "r.DynamicRes.TargetedGPUHeadRoomPercentage": "10.0",
 }
 
-# Native-res fast TAA (PostProcessAAQuality=3 keeps AAM_TemporalAA with bUseFast=1;
-# TemporalAA.Upsampling=0 runs TAA at DynamicRes scene res instead of full 720p).
+# Crisp 720p TAAU (PostProcessAAQuality=3 keeps AAM_TemporalAA with bUseFast=1;
+# TemporalAA.Upsampling=1 + Algorithm=0 + HistoryScreenPercentage=100 selects
+# FTAAStandaloneCS/64 (e27951bf95f05da7) at full 1280x720, paired with Ounce2NX's
+# fast Switch 1 TAAU shader swap).
 # NumBufferedOcclusionQueries=2 eliminates 1-frame render-thread query reuse stalls.
 AA_OCCLUSION_CVARS = {
     "r.DefaultFeature.AntiAliasing": "2",
     "r.PostProcessAAQuality": "3",
-    "r.TemporalAA.Upsampling": "0",
+    "r.TemporalAA.Upsampling": "1",
     "r.TemporalAA.Algorithm": "0",
+    "r.TemporalAA.HistoryScreenPercentage": "100",
     "r.HZBOcclusion": "0",
     "r.NumBufferedOcclusionQueries": "2",
 }
@@ -240,6 +248,9 @@ def patch_base_scalability(text: str) -> str:
                 "r.PostProcessAAQuality": AA_OCCLUSION_CVARS["r.PostProcessAAQuality"],
                 "r.TemporalAA.Upsampling": AA_OCCLUSION_CVARS["r.TemporalAA.Upsampling"],
                 "r.TemporalAA.Algorithm": AA_OCCLUSION_CVARS["r.TemporalAA.Algorithm"],
+                "r.TemporalAA.HistoryScreenPercentage": AA_OCCLUSION_CVARS[
+                    "r.TemporalAA.HistoryScreenPercentage"
+                ],
             }
         edits[f"ShadowQuality@{tier}"] = dict(SHADOW_CVARS)
         edits[f"PostProcessQuality@{tier}"] = dict(POSTPROCESS_CVARS)

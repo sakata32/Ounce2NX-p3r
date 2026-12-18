@@ -919,12 +919,18 @@ class WizardRunner:
                 "--profile", PROFILE_DIR,
                 "-j", str(threads),
                 "--pack", pack_path,
-                extract_dir, sh_work,
             ]
+            if os.path.isfile(pack_path):
+                sh_cmd.append("--fix-pack")
+            sh_cmd += [extract_dir, sh_work]
             rc, lines = self._run_cmd(sh_cmd, on_line=on_shbuild_line)
             self._set_eta("")
-            if rc != 0 or not os.path.isfile(pack_path):
+            # o2n_shbuild.py returns 1 (while still packing cleanly) when a handful of
+            # unsupported stock compute shaders fail, and exits 2+ on fatal pack errors.
+            if rc not in (0, 1) or not os.path.isfile(pack_path) or os.path.getsize(pack_path) < 1024 * 1024:
                 raise RuntimeError("Shader compilation failed: " + (lines[-1] if lines else f"exit {rc}"))
+            if not os.path.isfile(os.path.join(sh_work, "summary.txt")):
+                raise RuntimeError("Shader compilation exited early without writing summary.txt")
 
             compiled_count = 0
             dksh_dir = os.path.join(sh_work, "dksh")
