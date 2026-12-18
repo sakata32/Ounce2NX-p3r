@@ -187,9 +187,6 @@ def collect():
         out.append((rel, src))
 
     need("build/o2n-game.nso", os.path.join(ROOT, "build", "o2n-game.nso"), "make")
-    offsets_json = os.path.join(ROOT, "build", "o2n-game-offsets.json")
-    if os.path.isfile(offsets_json):
-        out.append(("build/o2n-game-offsets.json", offsets_json))
     try:
         stock = o2n_nso.built_with_stock_uam(out[-1][1])
     except (OSError, ValueError) as e:
@@ -198,6 +195,9 @@ def collect():
         die("build/o2n-game.nso was built without Ounce2NX's uam, so its present upscalers are "
             "off: build external/bin/o2n-uam (scripts/build-shader-tools.sh --uam-only), then "
             "make clean and make")
+    offsets_json = os.path.join(ROOT, "build", "o2n-game-offsets.json")
+    if os.path.isfile(offsets_json):
+        out.append(("build/o2n-game-offsets.json", offsets_json))
     need("build/Ounce2NX.nro", os.path.join(ROOT, "build", "Ounce2NX.nro"), "make app")
     need("external/bin/hacbrewpack" + EXE,
          os.path.join(ROOT, "external", "bin", "hacbrewpack" + EXE), "scripts/build-hacbrewpack.sh")
